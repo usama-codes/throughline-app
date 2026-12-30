@@ -7,6 +7,7 @@ import { findRoutes, linkFetches } from "./links.mjs";
 import { memorySystem } from "./memory-system.mjs";
 import { full } from "./paths.mjs";
 import { projectsOf } from "./projects.mjs";
+import { openReading } from "./reading.mjs";
 import { openRepo } from "./repo.mjs";
 import { openRipple } from "./ripple.mjs";
 import { openTrace } from "./trace.mjs";
@@ -20,12 +21,9 @@ export function openEngine(ts, files, libs, packages = {}) {
     const code = openRepo(ts, sys, project);
     const facts = gatherFacts(ts, code, routes);
     const trace = openTrace(ts, sys, code, facts);
-    return {
-      files: new Set(project.files),
-      facts,
-      trace,
-      ripple: openRipple(ts, code, facts, trace.known),
-    };
+    const ripple = openRipple(ts, code, facts, trace.known);
+    const read = openReading(ts, code, { trace: trace.trace, ripple: ripple.ripple });
+    return { files: new Set(project.files), facts, trace, ripple, read };
   });
   const projectWith = (file) => projects.find((project) => project.files.has(full(file)));
   return {
@@ -34,6 +32,8 @@ export function openEngine(ts, files, libs, packages = {}) {
     // Each place a change to this line could reach, nearest first.
     ripple: (file, line) =>
       projectWith(file)?.ripple.ripple(file, line) || { targets: [], effects: [], complete: true },
+    // The code to read for a question about this line, or about the whole file when *line* is null.
+    read: (file, line) => projectWith(file)?.read(file, line) || [],
     // What can set off a trace: what people do on screen, pages opening, and server code nothing on screen reaches.
     actions: () => unique(projects.flatMap((project) => project.trace.actions())),
     // Each source file with the pages that show it.

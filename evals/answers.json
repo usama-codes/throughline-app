@@ -1,0 +1,30 @@
+{
+  "tuned": [
+    ["raqam-ai", "convex/goals.ts", 60, "why does this get the user first?", [["convex/goals.ts:71", "convex/auth.ts:52", "convex/auth.ts:15", "convex/goals.ts:60"]]],
+    ["raqam-ai", "convex/goals.ts", 128, "when is a goal marked as completed?", [["convex/goals.ts:146"]]],
+    ["raqam-ai", "convex/goals.ts", 87, "if a goal is completed and I raise its target, does it stop being completed?", [["convex/goals.ts:117", "convex/goals.ts:118"]]],
+    ["raqam-ai", "convex/goals.ts", 159, "can someone delete another user's goal?", [["convex/goals.ts:165", "convex/goals.ts:166"]]],
+    ["raqam-ai", "convex/goals.ts", 52, "which part of the frontend uses this?", [["hooks/useGoals.ts:50"]]],
+    ["raqam-ai", "hooks/useGoals.ts", 70, "what stops an empty name from being saved?", [["convex/goals.ts:62", "convex/goals.ts:63"]]],
+    ["raqam-ai", "convex/auth.ts", null, "what happens if nobody is signed in?", [["convex/auth.ts:14", "convex/auth.ts:15"]]],
+    ["raqam-ai", "convex/goals.ts", 128, "does the user get an email when a goal is completed?", []],
+    ["lost-and-found-app", "src/app/api/items/[id]/verify-answer/route.ts", 81, "how is the answer checked, and what happens if it is wrong?", [["src/lib/models/Item.ts:ANY", "src/app/api/items/[id]/verify-answer/route.ts:81"], ["src/app/api/items/[id]/verify-answer/route.ts:83", "src/app/api/items/[id]/verify-answer/route.ts:84", "src/app/api/items/[id]/verify-answer/route.ts:89", "src/app/api/items/[id]/verify-answer/route.ts:92"]]],
+    ["lost-and-found-app", "src/app/api/items/[id]/verify-answer/route.ts", 39, "can the person who posted the item claim it?", [["src/app/api/items/[id]/verify-answer/route.ts:39", "src/app/api/items/[id]/verify-answer/route.ts:45"]]],
+    ["lost-and-found-app", "src/app/api/cron/keep-alive/route.ts", null, "why does this file exist?", [["src/app/api/cron/keep-alive/route.ts:8", "src/app/api/cron/keep-alive/route.ts:9"]]],
+    ["taxonomy", "app/api/posts/route.ts", 41, "how many posts can a free user create?", [["app/api/posts/route.ts:53", "app/api/posts/route.ts:61"]]],
+    ["taxonomy", "app/api/posts/route.ts", 50, "how does it decide whether someone is on the pro plan?", [["lib/subscription.ts:27", "lib/subscription.ts:28", "lib/subscription.ts:29"]]],
+    ["taxonomy", "app/api/posts/route.ts", 61, "why was 3 chosen as the limit?", []]
+  ],
+  "fresh": [
+    ["raqam-ai", "convex/aiKeys.ts", 127, "what happens if I remove the key that is being used?", [["convex/aiKeys.ts:126", "convex/aiKeys.ts:138", "convex/aiKeys.ts:139"]]],
+    ["raqam-ai", "convex/aiKeys.ts", 82, "if I add a second key for the same provider, do I end up with two?", [["convex/aiKeys.ts:81", "convex/aiKeys.ts:90", "convex/aiKeys.ts:91", "convex/aiKeys.ts:92", "convex/aiKeys.ts:93", "convex/aiKeys.ts:94", "convex/aiKeys.ts:95", "convex/aiKeys.ts:96", "convex/aiKeys.ts:97", "convex/aiKeys.ts:98"]]],
+    ["raqam-ai", "convex/budgets.ts", 100, "can I have two budgets for the same month?", [["convex/budgets.ts:98", "convex/budgets.ts:121", "convex/budgets.ts:122"]]],
+    ["raqam-ai", "convex/budgets.ts", 103, "does a budget need a total limit?", [["convex/budgets.ts:103", "convex/budgets.ts:109"]]],
+    ["raqam-ai", "convex/budgets.ts", 100, "who asked for this feature?", []],
+    ["lost-and-found-app", "src/app/api/auth/login/route.ts", 70, "does it tell the person whether the email or the password was wrong?", [["src/app/api/auth/login/route.ts:63", "src/app/api/auth/login/route.ts:75"]]],
+    ["lost-and-found-app", "src/app/api/auth/login/route.ts", 82, "can someone log in before confirming their email?", [["src/app/api/auth/login/route.ts:82", "src/app/api/auth/login/route.ts:87", "src/app/api/auth/login/route.ts:88"]]],
+    ["taxonomy", "components/post-create-button.tsx", 21, "what does the user see when they have too many posts?", [["components/post-create-button.tsx:37", "components/post-create-button.tsx:38", "components/post-create-button.tsx:39", "components/post-create-button.tsx:40"]]],
+    ["taxonomy", "components/post-create-button.tsx", 21, "where does the user end up afterwards?", [["components/post-create-button.tsx:57"]]],
+    ["taxonomy", "components/post-create-button.tsx", 21, "how many people click this button each day?", []]
+  ]
+}

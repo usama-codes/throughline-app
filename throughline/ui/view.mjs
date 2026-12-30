@@ -1,8 +1,9 @@
 // The middle of the page: the question box, the map, and the code under it.
 
 import { codeLine, detailOf, h, titleOf, useStore } from "./shared.mjs";
-import { nameOf, searchActions } from "./map.mjs";
-import { closeSource, load, ripple, showNode, showStart, trace } from "./store.mjs";
+import { LONGEST_QUESTION } from "../ai/limits.mjs";
+import { isQuestion, nameOf, searchActions } from "./map.mjs";
+import { ask, closeSource, load, ripple, showNode, showStart, trace } from "./store.mjs";
 
 const { useEffect, useMemo, useRef, useState } = window.React;
 const ROW = 38;
@@ -41,38 +42,59 @@ const asList = (files) => Object.entries(files).map(([path, content]) => ({ path
 
 // ---- Asking ----
 
+const pageOf = (action) => action.pages.slice(0, 1).map((page) => nameOf(`p:${page}`));
+
+// Finds an action by its words as you type. Anything else is a question for the AI, sent only when chosen.
 function QuestionBox({ state }) {
   const [text, setText] = useState("");
+  const [isTyped, setTyped] = useState(false);
   const [isOpen, setOpen] = useState(false);
   const [picked, setPicked] = useState(0);
-  const found = useMemo(() => searchActions(state.actions, text).slice(0, 7), [state.actions, text]);
-  const isReady = state.status === "ready";
-  useEffect(() => setText(state.shown.kind === "trace" ? titleOf(state.shown.action) : ""), [state.shown]);
-  const choose = (action) => {
+  const { shown, asking, actions, canAsk } = state;
+  const isReady = Boolean(Object.keys(state.files).length) && state.status !== "loading";
+  const found = useMemo(() => searchActions(actions, text).slice(0, 7), [actions, text]);
+  const canSend = canAsk && isTyped && text.trim();
+  const question = canSend && { question: text };
+  const options = isQuestion(text) ? [question, ...found] : [...found, question];
+  const rows = options.filter(Boolean);
+  useEffect(() => {
+    if (asking) return asking.file ? undefined : setText(asking.question);
+    setText(shown.kind === "trace" ? shown.question || titleOf(shown.action) : shown.file ? "" : shown.question || "");
+    setTyped(false);
+  }, [shown, asking]);
+  const choose = (row) => {
     setOpen(false);
-    trace(action);
+    if (row.question) ask(row.question);
+    else trace(row);
   };
   const onKeyDown = (event) => {
     if (event.key === "Escape") setOpen(false);
-    if (event.key === "Enter" && found[picked]) choose(found[picked]);
+    if (event.key === "Enter" && isOpen && rows[picked]) choose(rows[picked]);
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step || !found.length) return;
+    if (!step || !rows.length) return;
     event.preventDefault();
-    setPicked((picked + step + found.length) % found.length);
+    setOpen(true);
+    setPicked((picked + step + rows.length) % rows.length);
   };
+  const describe = (row) =>
+    row.question
+      ? [`Ask: ${row.question.trim()}`, "Sends names from this repo to Google Gemini, then the code of the files it picks"]
+      : [titleOf(row), [...pageOf(row), detailOf(row)].filter(Boolean).join(" · ")];
   return h(
     "div",
     { className: "tl-ask" },
     h("input", {
       value: text,
       disabled: !isReady,
+      maxLength: LONGEST_QUESTION,
       role: "combobox",
       "aria-expanded": isOpen,
       "aria-controls": "tl-found",
-      "aria-label": "What do you want to follow?",
-      placeholder: "What happens when someone…",
-      onChange: (event) => (setText(event.target.value), setOpen(true), setPicked(0)),
-      onFocus: () => setOpen(true),
+      "aria-activedescendant": isOpen && rows[picked] ? `tl-found-${picked}` : undefined,
+      "aria-label": canAsk ? "Ask about this repo" : "Find something people do",
+      placeholder: canAsk ? "Ask anything about this repo, or find something people do…" : "Find something people do…",
+      onChange: (event) => (setText(event.target.value), setTyped(true), setOpen(true), setPicked(0)),
+      onFocus: (event) => (event.target.select(), setOpen(true)),
       onBlur: () => setOpen(false),
       onKeyDown,
     }),
@@ -81,29 +103,27 @@ function QuestionBox({ state }) {
       h(
         "ul",
         { id: "tl-found", role: "listbox" },
-        found.map((action, i) =>
+        rows.map((row, i) =>
           h(
             "li",
             {
-              key: `${action.site.file}:${action.site.line}`,
+              key: row.question ? "ask" : `${row.site.file}:${row.site.line}`,
+              id: `tl-found-${i}`,
               role: "option",
+              className: row.question ? "tl-question" : undefined,
               "aria-selected": i === picked,
               // Before the input loses focus, which would close the list.
-              onMouseDown: (event) => (event.preventDefault(), choose(action)),
+              onMouseDown: (event) => (event.preventDefault(), choose(row)),
               onMouseEnter: () => setPicked(i),
             },
-            h("b", null, titleOf(action)),
-            h(
-              "span",
-              null,
-              [action.pages.slice(0, 1).map((page) => nameOf(`p:${page}`)), detailOf(action)]
-                .flat()
-                .filter(Boolean)
-                .join(" · "),
-            ),
+            h("b", null, describe(row)[0]),
+            h("span", null, describe(row)[1]),
           ),
         ),
-        !found.length && h("li", { className: "tl-none" }, "Nothing here matches those words."),
+        !rows.length && h("li", { className: "tl-none" }, "Nothing here matches those words."),
+        !canAsk &&
+          isTyped &&
+          h("li", { className: "tl-none" }, "Plain-English questions are off, because this server has no Gemini key."),
       ),
   );
 }
@@ -210,7 +230,9 @@ function Source({ file, line, state }) {
       "header",
       null,
       h("b", null, file),
-      h("span", null, "Click a line to see what changing it could affect"),
+      state.canAsk
+        ? h(AskHere, { key: `${file}:${line}`, file, line })
+        : h("span", null, "Click a line to see what changing it could affect"),
       h("button", { className: "tool-btn", "aria-label": "Close the code", onClick: closeSource }, "×"),
     ),
     h(
@@ -234,8 +256,26 @@ function Source({ file, line, state }) {
   );
 }
 
+function AskHere({ file, line }) {
+  const [text, setText] = useState("");
+  const about = line ? `line ${line} and the code around it` : "this file";
+  return h(
+    "form",
+    { onSubmit: (event) => (event.preventDefault(), ask(text, file, line)) },
+    h("input", {
+      value: text,
+      maxLength: LONGEST_QUESTION,
+      "aria-label": `Ask about ${about}`,
+      placeholder: `Ask about ${about}…`,
+      title: "Sends this code, what it uses and what uses it to Google Gemini",
+      onChange: (event) => setText(event.target.value),
+    }),
+    h("button", { className: "top-btn", disabled: !text.trim() }, "Ask"),
+  );
+}
+
 // The lines of *file* that the current answer is about.
 function marks(shown, file) {
-  const places = shown.kind === "trace" ? shown.steps : shown.kind === "ripple" ? shown.effects : [];
+  const places = { trace: shown.steps, ripple: shown.effects, answer: shown.statements }[shown.kind] || [];
   return new Map(places.filter((place) => place.site.file === file).map((place) => [place.site.line, shown.kind]));
 }

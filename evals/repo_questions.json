@@ -1,0 +1,48 @@
+{
+  "tuned":   [
+    ["raqam-ai", "What does this app do?", [["lib/marketing/features.ts", "components/landing/Landing.tsx", "app/(marketing)/page.tsx", "lib/marketing/seo.ts", "components/landing/MarketingShell.tsx", "app/(marketing)/features/page.tsx", "app/(marketing)/features/[slug]/page.tsx"]]],
+    ["raqam-ai", "How does login work?", [["middleware.ts", "app/(clerk)/(auth)/login/[[...login]]/page.tsx", "app/(clerk)/layout.tsx", "components/ConvexClientProvider.tsx", "convex/auth.ts", "convex/auth.config.ts"]]],
+    ["raqam-ai", "How are users' AI keys kept safe?", [["lib/ai/key-crypto.ts", "convex/aiKeysNode.ts"]]],
+    ["raqam-ai", "How does the assistant decide what kind of answer to give?", [["lib/ai/orchestrator.ts"]]],
+    ["raqam-ai", "How are duplicate transactions found when importing a file?", [["lib/finance/import/normalizer.ts"]]],
+    ["raqam-ai", "What runs on a schedule?", [["convex/crons.ts"]]],
+    ["raqam-ai", "How does the app switch between Urdu and English?", [["components/LanguageProvider.tsx"]]],
+    ["lost-and-found-app", "Who is allowed to sign up?", [["src/lib/auth.ts", "src/app/api/auth/signup/route.ts"]]],
+    ["lost-and-found-app", "How are passwords stored?", [["src/lib/models/User.ts", "frontend/src/lib/models/User.ts"]]],
+    ["lost-and-found-app", "What states can an item be in, and how does it move between them?", [["src/lib/models/Item.ts"]]],
+    ["lost-and-found-app", "How does caching work here?", [["src/lib/cache.ts"]]],
+    ["taxonomy", "What is the difference between the free and pro plan?", [["config/subscriptions.ts", "app/api/posts/route.ts", "lib/subscription.ts"]]],
+    ["taxonomy", "What happens after a payment succeeds?", [["app/api/webhooks/stripe/route.ts"]]],
+    ["raqam-ai", "Does this app support paying with Stripe?", []]
+  ],
+  "fresh":   [
+    ["raqam-ai", "How does the assistant refuse questions that have nothing to do with money?", [["lib/ai/guardrail.ts", "lib/ai/orchestrator.ts"]]],
+    ["raqam-ai", "Can the AI change my data without asking me?", [["convex/pendingActions.ts", "components/assistant/ConfirmationCard.tsx", "lib/ai/orchestrator.ts", "convex/ai.ts", "lib/ai/prompts/action.ts"]]],
+    ["raqam-ai", "What database tables are there?", [["convex/schema.ts"]]],
+    ["raqam-ai", "How is the next due date of a recurring bill worked out?", [["lib/finance/recurring-schedule.ts", "convex/recurring.ts"]]],
+    ["raqam-ai", "What makes a spending alert count as unusual?", [["lib/finance/unusual-spend.ts", "lib/finance/anomaly.ts", "convex/proactive.ts"]]],
+    ["raqam-ai", "What happens if the first AI model fails?", [["lib/ai/models.ts", "lib/ai/provider-client.ts", "lib/ai/orchestrator.ts", "lib/ai/providers.ts"]]],
+    ["raqam-ai", "How do new users get sent to onboarding?", [["components/OnboardingGuard.tsx"]]],
+    ["lost-and-found-app", "How long does a login last?", [["src/lib/auth.ts", "frontend/src/lib/auth.ts"]]],
+    ["lost-and-found-app", "How does someone prove an item is theirs?", [["src/app/api/items/[id]/verify-answer/route.ts", "frontend/src/app/api/items/[id]/verify-answer/route.ts", "src/lib/models/Item.ts", "frontend/src/lib/models/Item.ts"]]],
+    ["lost-and-found-app", "Why is there a job that keeps the database awake?", [["src/app/api/cron/keep-alive/route.ts"]]],
+    ["lost-and-found-app", "How can an admin search for items?", [["src/lib/admin-query-language.ts", "src/app/admin/items/page.tsx", "src/app/api/admin/items/route.ts"]]],
+    ["taxonomy", "How are pages protected from people who are not signed in?", [["middleware.ts", "app/(dashboard)/dashboard/layout.tsx", "app/(dashboard)/dashboard/page.tsx", "lib/session.ts"]]],
+    ["taxonomy", "How does the editor save a post?", [["components/editor.tsx"]]],
+    ["lost-and-found-app", "Does this app send text messages?", []]
+  ],
+  "unseen":  [
+    ["raqam-ai", "Which keyboard shortcuts are there?", [["lib/keyboard/shortcuts.ts", "components/keyboard/KeyboardShortcutsProvider.tsx", "components/keyboard/ShortcutsHelpDialog.tsx"]]],
+    ["raqam-ai", "How does a voice call know that I have stopped talking?", [["lib/voice/call-loop.ts", "hooks/useVoiceCall.ts", "hooks/useVoiceInput.ts"]]],
+    ["raqam-ai", "What kinds of files can be imported?", [["components/import/ImportUploader.tsx", "convex/imports.ts", "lib/finance/import/normalizer.ts", "lib/finance/import/csv.ts", "app/(clerk)/(app)/import/page.tsx"]]],
+    ["raqam-ai", "Which AI companies can I use my own key for?", [["lib/ai/providers.ts", "convex/aiKeys.ts", "convex/schema.ts", "components/ai-key/AiKeyFields.tsx", "components/ai-key/AiKeySettings.tsx"]]],
+    ["raqam-ai", "Which things does the app send notifications about?", [["convex/notifications.ts", "lib/notifications/templates.ts", "convex/proactive.ts"]]],
+    ["raqam-ai", "Does this app connect to my bank account?", []],
+    ["lost-and-found-app", "How does the app remember that I like dark mode?", [["src/lib/theme-context.tsx"]]],
+    ["lost-and-found-app", "How big can an uploaded photo be?", [["src/app/items/new/page.tsx"]]],
+    ["lost-and-found-app", "How does the app make sure an email address is real?", [["src/lib/email-validation.ts", "src/app/api/auth/signup/route.ts", "src/app/api/auth/verify-email/route.ts", "src/lib/email.ts"]]],
+    ["taxonomy", "Where do the blog posts come from?", [["contentlayer.config.js", "app/(marketing)/blog/page.tsx", "app/(marketing)/blog/[...slug]/page.tsx"]]],
+    ["taxonomy", "Which ways of signing in are there?", [["lib/auth.ts", "components/user-auth-form.tsx"]]],
+    ["taxonomy", "How does the table of contents follow what I am reading?", [["components/toc.tsx"]]]
+  ]
+}

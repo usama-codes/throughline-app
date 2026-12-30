@@ -43,7 +43,7 @@ test('CLI file errors distinguish missing files from read failures', () => {
 });
 
 test('CLI argument parser accepts a folder and port', () => {
-  assert.deepEqual(parseCliArgs(['node', 'codeflow', '.', '--port', '4199']), { port: 4199, target: '.' });
+  assert.deepEqual(parseCliArgs(['node', 'codeflow', '.', '--port', '4199']), { port: 4199, target: '.', open: true });
   assert.equal(parseCliArgs(['node', 'codeflow', '--help']).help, true);
 });
 

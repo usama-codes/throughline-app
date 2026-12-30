@@ -131,6 +131,13 @@ export function lightRipple(map, start, effects, pagesOf) {
   }
 }
 
+// The boxes that hold the lines an answer points to.
+export function lightAnswer(map, statements, pagesOf) {
+  const effects = statements.map(({ site }) => ({ site, test: false }));
+  const { nodes, edges } = lightRipple(map, "", effects, pagesOf);
+  return { nodes: new Map([...nodes.keys()].map((key) => [key, "in the answer"])), edges };
+}
+
 export function lightNode(map, key) {
   const edges = map.edges.map((edge) => edge.key).filter((edge) => edge.split("|").includes(key));
   // From a table or a screen, also show what lies beyond the server code in between.
@@ -154,6 +161,9 @@ export function actionsAt(actions, key) {
 }
 
 // ---- Finding an action by words, without AI ----
+
+// "add goal" looks for an action; "how does login work" is for the AI.
+export const isQuestion = (text) => /\?\s*$/.test(text) || text.trim().split(/\s+/).length > 3;
 
 const SMALL = new Set(
   "a an and are as at by can do does for from happens how i if in is it of on or the then this to user users what when where which who with".split(

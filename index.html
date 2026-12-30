@@ -12861,6 +12861,16 @@ function App(){
         setShowGraphConfig(false);
     },[isMobile]);
 
+    // Throughline has something to show: its answer in the right panel, or the code under the map.
+    useEffect(function(){
+        function look(event){
+            if(event.detail!=='code'){setRightTab('throughline');setDrillDown(null);}
+            if(isMobile)setMobilePanel(event.detail==='panel'?'details':null);
+        }
+        window.addEventListener('throughline-look',look);
+        return function(){window.removeEventListener('throughline-look',look);};
+    },[isMobile]);
+
     useEffect(function(){
         if(!data){
             setMobilePanel(null);
@@ -13091,6 +13101,7 @@ function App(){
     }
 
     function removeRecentAnalysis(id){
+        if(window.Throughline)window.Throughline.forget(id);
         deleteRecentAnalysis(id).then(function(){
             if(cachedFromId===id)setCachedFromId(null);
             refreshRecentList();
@@ -18271,7 +18282,7 @@ function App(){
                 React.createElement('div',{className:'modal-body'},
                     React.createElement('div',{className:'privacy-item'},
                         React.createElement('div',{className:'privacy-icon'},React.createElement(Icon,{name:'globe',size:'l'})),
-                        React.createElement('div',null,React.createElement('div',{className:'privacy-title'},'100% Browser-Based'),React.createElement('div',{className:'privacy-text'},'CodeFlow runs entirely in your browser. No backend servers, no data collection.'))
+                        React.createElement('div',null,React.createElement('div',{className:'privacy-title'},'Analysis Runs in Your Browser'),React.createElement('div',{className:'privacy-text'},'The code is read and mapped here, not on a server. The one exception is a question in plain English: the names and the code needed to answer it are sent to Google Gemini. On its free plan, Google may use them to improve its products.'))
                     ),
                     React.createElement('div',{className:'privacy-item'},
                         React.createElement('div',{className:'privacy-icon'},React.createElement(Icon,{name:'key',size:'l'})),
@@ -18283,7 +18294,7 @@ function App(){
                     ),
                     React.createElement('div',{className:'privacy-item'},
                         React.createElement('div',{className:'privacy-icon'},React.createElement(Icon,{name:'ban',size:'l'})),
-                        React.createElement('div',null,React.createElement('div',{className:'privacy-title'},'Nothing Persisted'),React.createElement('div',{className:'privacy-text'},'Close the tab and everything is gone. No cookies, no local storage, no tracking. The application code remains inspectable in index.html.'))
+                        React.createElement('div',null,React.createElement('div',{className:'privacy-title'},'Saved Only in This Browser'),React.createElement('div',{className:'privacy-text'},'Your recent repos, with their code, are kept in this browser so that they open quickly. No cookies and no tracking.'))
                     ),
                     React.createElement('div',{style:{marginTop:16,padding:12,background:'var(--accbg)',borderRadius:8,fontSize:10,color:'var(--t1)'}},
                         React.createElement(Icon,{name:'spark',size:'s'}),

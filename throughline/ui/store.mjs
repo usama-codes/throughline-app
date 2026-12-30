@@ -1,6 +1,7 @@
 // What Throughline is showing, and the questions people can ask of it. The view and the panel both read from here.
 
-import { drawMap, lightNode, lightRipple, lightTrace, actionsAt } from "./map.mjs";
+import { askCode, askRepo, isReady } from "../ai/ask.mjs";
+import { drawMap, lightAnswer, lightNode, lightRipple, lightTrace, actionsAt } from "./map.mjs";
 import { recall, remember } from "./saved.mjs";
 
 const NEEDED = /\.[cm]?[jt]sx?$|(^|\/)(tsconfig[^/]*|jsconfig|package)\.json$/;
@@ -14,10 +15,12 @@ const START = {
   shown: { kind: "start" },
   light: null,
   source: null,
+  asking: null, // { question, file, line, step }, or with `error` instead of `step` when it failed
 };
 
-let state = START;
+let state = { ...START, canAsk: false }; // canAsk: does this server have an AI key
 let past = []; // what was shown before, for the back button
+let answers = new Map(); // questions already answered, which are not paid for twice
 let asked = 0; // so that a slow answer never replaces a newer one
 const listeners = new Set();
 const set = (change) => {
@@ -30,7 +33,7 @@ export const subscribe = (listener) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
-export const canGoBack = () => past.length > 0;
+export const canGoBack = () => Boolean(state.asking) || past.length > 0;
 
 // ---- The engine, in its worker ----
 
@@ -69,6 +72,7 @@ export function load(analyzed) {
 
 async function open(files) {
   past = [];
+  answers = new Map();
   const run = ++asked;
   if (!Object.keys(files).some((file) => /\.[cm]?tsx?$/.test(file))) {
     return set({
@@ -114,43 +118,88 @@ export const clear = () => {
 
 // ---- Questions ----
 
+// Codeflow's page owns the tabs and, on a phone, what covers the map. This tells it where to look: "panel" for an
+// answer in words, "map", or "code".
+const lookAt = (detail) => window.dispatchEvent(new CustomEvent("throughline-look", { detail }));
+
 function show(shown, light, source = state.source) {
   past = [...past, { shown: state.shown, light: state.light, source: state.source }].slice(-30);
-  set({ shown, light, source });
+  set({ shown, light, source, asking: null });
 }
 
 export function back() {
-  if (past.length) set(past.pop());
+  asked += 1;
+  if (state.asking) set({ asking: null });
+  else if (past.length) set(past.pop());
 }
 
 export function showStart() {
+  asked += 1;
   show({ kind: "start" }, null, null);
 }
 
 export function showNode(key) {
+  asked += 1;
   show({ kind: "node", key, actions: actionsAt(state.actions, key) }, { kind: "node", ...lightNode(state.map, key) });
 }
 
-export async function trace(action) {
+// *question* and *others* are given when the AI picked this action for a question.
+export async function trace(action, question = "", others = []) {
   const { file, line } = action.site;
   const run = ++asked;
+  lookAt("panel");
   const result = await call("trace", file, line);
   if (run !== asked) return;
-  show({ kind: "trace", action, ...result }, { kind: "trace", ...lightTrace(state.map, result.steps, action.pages) });
+  const shown = { kind: "trace", action, question, others, ...result };
+  show(shown, { kind: "trace", ...lightTrace(state.map, result.steps, action.pages) });
 }
 
 export async function ripple(file, line) {
   const run = ++asked;
   set({ source: { ...state.source, file, line } });
+  lookAt("map");
   const result = await call("ripple", file, line);
   if (run !== asked) return;
   const light = state.map && { kind: "ripple", ...lightRipple(state.map, file, result.effects, state.pages) };
   show({ kind: "ripple", file, line, ...result }, light, { file, line });
 }
 
+isReady().then((canAsk) => set({ canAsk }));
+
+// A question in plain English: about the whole repo, or about a file and perhaps a line of it.
+export async function ask(question, file = null, line = null) {
+  question = question.trim().replace(/\s+/g, " ");
+  if (!question) return;
+  const run = ++asked;
+  lookAt("panel");
+  const isStale = () => run !== asked;
+  const onStep = (step) => isStale() || set({ asking: { question, file, line, step } });
+  const key = JSON.stringify([question.toLowerCase(), file, line]);
+  try {
+    if (!answers.has(key)) {
+      const { files, actions } = state;
+      onStep("Reading the code around it…");
+      const found = file
+        ? { actions: [], answer: await askCode(question, { file, line }, files, await call("read", file, line)) }
+        : await askRepo(question, { files, actions }, { onStep });
+      answers.set(key, found);
+    }
+    if (isStale()) return;
+    const { actions, answer } = answers.get(key);
+    if (actions.length) return await trace(actions[0], question, actions.slice(1));
+    const light = state.map && { kind: "answer", ...lightAnswer(state.map, answer.statements, state.pages) };
+    show({ kind: "answer", question, file, line, ...answer }, light?.nodes.size ? light : null);
+  } catch (error) {
+    if (!isStale()) set({ asking: { question, file, line, error: error.message } });
+  }
+}
+
 export function openSource(file, line = null) {
   const isKnown = file in state.files;
-  if (isKnown) set({ source: { file, line } });
+  if (isKnown) {
+    set({ source: { file, line } });
+    lookAt("code");
+  }
   return isKnown;
 }
 

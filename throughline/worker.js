@@ -16,6 +16,7 @@ const methods = {
   },
   trace: (file, line) => engine.trace(file, line),
   ripple: (file, line) => engine.ripple(file, line),
+  read: (file, line) => engine.read(file, line),
 };
 
 self.onmessage = async ({ data: { id, method, args } }) => {

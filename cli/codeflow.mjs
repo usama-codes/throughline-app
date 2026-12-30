@@ -5,8 +5,10 @@
 import { existsSync, promises as fs, watch } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
+import { answer } from '../throughline/ai/server.mjs';
 
 const IGNORE = new Set([
   'node_modules', '.git', 'vendor', 'dist', 'build', 'out', 'coverage',
@@ -105,16 +107,19 @@ export function parseCliArgs(argv) {
   const args = argv.slice(2);
   let port = 4173;
   let target = '.';
+  let open = true;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--port' && args[i + 1]) {
       port = Number(args[++i]);
+    } else if (args[i] === '--no-open') {
+      open = false;
     } else if (args[i] === '--help' || args[i] === '-h') {
       return { help: true };
     } else if (!args[i].startsWith('-')) {
       target = args[i];
     }
   }
-  return { port, target };
+  return { port, target, open };
 }
 
 export async function listWatchFiles(root) {
@@ -453,6 +458,18 @@ export function createCodeflowServer(options) {
         return;
       }
 
+      if (url.pathname === '/api/ask') {
+        const isPost = req.method === 'POST';
+        const reply = await answer(new Request('http://' + req.headers.host + '/api/ask', {
+          method: req.method,
+          headers: { host: req.headers.host, origin: req.headers.origin || '', 'content-length': req.headers['content-length'] || '0' },
+          body: isPost ? Readable.toWeb(req) : undefined,
+          duplex: isPost ? 'half' : undefined
+        }));
+        sendJson(res, reply.status, await reply.json());
+        return;
+      }
+
       let rel = parsed.pathname;
       if (rel === '/') rel = '/index.html';
       const safeUi = await resolveSafeExistingPath(uiRoot, rel.replace(/^\//, ''));
@@ -483,7 +500,7 @@ export function createCodeflowServer(options) {
 async function main() {
   const parsed = parseCliArgs(process.argv);
   if (parsed.help) {
-    console.log('Usage: npx codeflow [folder] [--port 4173]\nOpens the same Codeflow UI and watches that folder.');
+    console.log('Usage: npx codeflow [folder] [--port 4173] [--no-open]\nSet GEMINI_API_KEY to ask questions in plain English.\nOpens the same Codeflow UI and watches that folder.');
     process.exit(0);
   }
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -507,7 +524,7 @@ async function main() {
   const url = 'http://127.0.0.1:' + parsed.port + '/?cli=1';
   console.log('Codeflow UI: ' + url);
   console.log('Watching: ' + watchRoot);
-  openBrowser(url);
+  if (parsed.open) openBrowser(url);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

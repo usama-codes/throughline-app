@@ -2,11 +2,11 @@
 
 import { codeLine, detailOf, h, titleOf, useStore } from "./shared.mjs";
 import { nameOf } from "./map.mjs";
-import { back, canGoBack, openSource, trace } from "./store.mjs";
+import { ask, back, canGoBack, openSource, trace } from "./store.mjs";
 
 export function Panel() {
   const state = useStore();
-  if (state.status !== "ready" && state.shown.kind === "start") {
+  if (state.status !== "ready" && state.shown.kind === "start" && !state.asking) {
     return h(
       "p",
       { className: "tl-quiet" },
@@ -14,12 +14,12 @@ export function Panel() {
     );
   }
   const { shown } = state;
-  const Body = { start: Start, node: Node, trace: Trace, ripple: Ripple }[shown.kind];
+  const Body = { start: Start, node: Node, trace: Trace, ripple: Ripple, answer: Answer }[shown.kind];
   return h(
     "div",
     { className: "tl-panel" },
     canGoBack() && h("button", { className: "top-btn tl-back", onClick: back }, "← Back"),
-    h(Body, { ...shown, state }),
+    state.asking ? h(Asking, state.asking) : h(Body, { ...shown, state }),
   );
 }
 
@@ -83,13 +83,79 @@ function Node({ actions, state }) {
   );
 }
 
+// ---- Questions for the AI ----
+
+function Asking({ question, file, line, step, error }) {
+  return h(
+    "div",
+    { role: error ? "alert" : "status" },
+    h("h2", null, question),
+    error
+      ? h(React.Fragment, null, [
+          h("p", { key: "why", className: "tl-quiet" }, error),
+          h("button", { key: "again", className: "top-btn", onClick: () => ask(question, file, line) }, "Try again"),
+        ])
+      : h("p", { className: "tl-quiet tl-working" }, h("i", { className: "spinner" }), step),
+  );
+}
+
+function Answer({ question, file, line, statements, dropped, missing, read, state }) {
+  return h(
+    "div",
+    null,
+    h("h2", null, question),
+    file && h("p", { className: "tl-quiet" }, `About ${line ? `line ${line} of ` : ""}${file}`),
+    statements.length > 0 &&
+      h(
+        "ol",
+        { className: "tl-steps answer" },
+        statements.map(({ text, site }, i) =>
+          h("li", { key: i }, h("div", null, h("p", null, text), h(Code, { site, state }))),
+        ),
+      ),
+    missing && h("p", { className: "tl-missing" }, h("b", null, "Not in the code: "), missing),
+    !statements.length &&
+      !missing &&
+      h(
+        "p",
+        { className: "tl-quiet" },
+        read.length
+          ? "The AI gave no answer that could be checked against the code. Try asking in other words."
+          : "The AI found nothing in this repo about that. Try asking in other words.",
+      ),
+    statements.length > 0 &&
+      h(
+        "p",
+        { className: "tl-quiet" },
+        "Written by AI. Each line above was checked to exist, but the words about it can still be wrong.",
+        dropped > 0 && ` ${plural(dropped, "statement")} left out, because the code quoted was not there.`,
+      ),
+    read.length > 0 &&
+      h(
+        "details",
+        { className: "tl-read" },
+        h("summary", null, `What the AI read (${plural(read.length, "piece")} of code)`),
+        read.map((part, i) =>
+          h(Place, { key: i, file: part.file, line: part.start, label: `${part.file}:${part.start}-${part.end}` }),
+        ),
+      ),
+  );
+}
+
 // ---- Trace ----
 
-function Trace({ action, steps, left_out: leftOut, complete, state }) {
+function Trace({ action, question, others, steps, left_out: leftOut, complete, state }) {
   return h(
     "div",
     null,
     h("h2", null, titleOf(action)),
+    question &&
+      h(
+        "p",
+        { className: "tl-quiet" },
+        `The AI chose this for “${question}”. The steps come from the code, not from AI.`,
+      ),
+    others.length > 0 && h(Actions, { name: "Or did you mean", actions: others }),
     h("p", { className: "tl-quiet" }, summary(steps, leftOut)),
     h(
       "ol",
@@ -170,19 +236,17 @@ function Effects({ effects, state }) {
   return h(
     React.Fragment,
     null,
-    groups
-      .slice(0, isAll ? groups.length : FILES_SHOWN)
-      .map(([file, inside]) =>
-        h(
-          "section",
-          { key: file, className: "tl-file" },
-          h("h3", { title: file }, file.split("/").slice(-2).join("/"), h("span", null, inside.length)),
-          h(Lines, {
-            effects: [...inside].sort((a, b) => a.distance - b.distance || a.site.line - b.site.line),
-            state,
-          }),
-        ),
+    groups.slice(0, isAll ? groups.length : FILES_SHOWN).map(([file, inside]) =>
+      h(
+        "section",
+        { key: file, className: "tl-file" },
+        h("h3", { title: file }, file.split("/").slice(-2).join("/"), h("span", null, inside.length)),
+        h(Lines, {
+          effects: [...inside].sort((a, b) => a.distance - b.distance || a.site.line - b.site.line),
+          state,
+        }),
       ),
+    ),
     hidden > 0 &&
       h("button", { className: "top-btn", onClick: () => setIsAll(true) }, `Show ${plural(hidden, "more file")}`),
   );

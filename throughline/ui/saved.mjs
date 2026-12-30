@@ -35,3 +35,11 @@ export async function recall(id) {
     return undefined;
   }
 }
+
+export async function forget(id) {
+  try {
+    await done((await ready()).transaction("repos", "readwrite").objectStore("repos").delete(id));
+  } catch (error) {
+    console.warn("Throughline could not delete the saved code of this repo:", error);
+  }
+}

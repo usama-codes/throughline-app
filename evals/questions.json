@@ -1,0 +1,32 @@
+{
+  "raqam-ai": [
+    ["what happens when a user creates a goal?", ["handleSaveGoal"]],
+    ["someone puts money towards something they are saving for", ["handleContributeSubmit"]],
+    ["how does the app read a photo of a receipt?", ["handleFileSelect"]],
+    ["a user sends a message to the AI", ["handleSend"]],
+    ["the user approves something the assistant wants to do", ["confirmAction"]],
+    ["what happens when I set up a monthly spending limit?", ["handleCreateBudget"]],
+    ["user deletes an expense", ["handleDeleteConfirm"]],
+    ["how do I switch the app to Urdu?", ["onClick on button@settings.urduLabel settings.urduDesc"]],
+    ["user uploads a bank statement file", ["handleFile"]],
+    ["what is loaded when the dashboard opens?", ["Open /dashboard"]],
+    ["how are reminder notifications sent out?", ["notifications.runAlertSweep"]],
+    ["how does a user invite a friend to share their account?", []]
+  ],
+  "lost-and-found-app": [
+    ["what happens when someone reports a lost item?", ["handleSubmit@NewItemPage"]],
+    ["how does a new user register?", ["handleSubmit@AuthPageContent", "handleSubmit@AuthPage"]],
+    ["how does the owner prove an item is theirs?", ["handleVerifyAnswer"]],
+    ["an admin makes another user an admin", ["onChange on select@AdminUsersPage", "onClick on Button@AdminUsersPage"]],
+    ["the item was given back to its owner", ["onClick on Button@Mark as Returned"]],
+    ["user changes their phone number", ["handleSubmit@ProfilePage"]],
+    ["what happens when the link in the confirmation email is opened?", ["Open /auth/verify-email"]],
+    ["how does a user pay for a premium plan?", []]
+  ],
+  "taxonomy": [
+    ["how does a user start writing a new article?", ["onClick@New post"]],
+    ["what happens when the user's display name is changed?", ["onSubmit@UserNameForm"]],
+    ["user upgrades to the paid plan", ["onSubmit@BillingForm"]],
+    ["how does a user leave a comment on a post?", []]
+  ]
+}
