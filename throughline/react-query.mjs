@@ -8,6 +8,7 @@
 import { TEST_FILE } from "./links.mjs";
 import { openLookup } from "./lookup.mjs";
 import { TYPES } from "./react-query-types.mjs";
+import { TRPC_KINDS } from "./trpc.mjs";
 
 const PACKAGES = ["@tanstack/react-query", "react-query"];
 const HOLE = "\0";
@@ -26,7 +27,14 @@ const KINDS = {
   Tl_SetData: "set", // `queryClient.setQueryData(...)`
   Tl_Send: "send", // `mutate(...)`
   Tl_Refetch: "refetch",
+  ...TRPC_KINDS,
 };
+// Functions of the query client. No other library has them, so the name is enough where the type of the client was lost.
+const BY_NAME = [
+  [/^((pre)?fetch(Infinite)?Query|ensure(Infinite)?QueryData)$/, "fetch"],
+  [/^(invalidate|refetch|reset)Queries$/, "again"],
+  [/^set(Query|Queries)Data$/, "set"],
+];
 const HOOK = /^(query|infinite|queries|mutation)$/;
 const LOADS = /^(query|infinite|queries|fetch)$/;
 const GIVES_EACH = /^(map|forEach|flatMap)$/;
@@ -34,7 +42,7 @@ const GIVES_EACH = /^(map|forEach|flatMap)$/;
 // path -> text of each file to add, or nothing when the repo does not use React Query.
 export function queryTypes(files) {
   const isUsed = Object.entries(files).some(
-    ([file, text]) => /\.[cm]?[jt]sx?$/.test(file) && /["'](@tanstack\/)?react-query["']/.test(text),
+    ([file, text]) => /\.[cm]?[jt]sx?$/.test(file) && /["'](@tanstack\/)?react-query["']|["']@trpc\//.test(text),
   );
   if (!isUsed) return {};
   return Object.fromEntries(
@@ -45,7 +53,7 @@ export function queryTypes(files) {
   );
 }
 
-export function openQueries(ts, code, values) {
+export function openQueries(ts, code, values, trpc) {
   const { service, program, checker, label, callAt, siteOf, nodeAt } = code;
   const { declarationOf, functionOf, shorthand, returnsOf } = openLookup(ts, checker);
   const isUsed = program
@@ -76,20 +84,27 @@ export function openQueries(ts, code, values) {
   // "query", "mutation", "send" and so on, whatever name the function has here.
   function kindOf(n) {
     if (!isUsed || !n || !ts.isCallExpression(n)) return null;
-    if (!kinds.has(n)) kinds.set(n, KINDS[checker.getTypeAtLocation(n.expression).symbol?.name] || null);
+    if (!kinds.has(n)) {
+      const type = checker.getTypeAtLocation(n.expression);
+      const isLost = type.flags & ts.TypeFlags.Any && ts.isPropertyAccessExpression(n.expression);
+      const named = isLost && BY_NAME.find(([names]) => names.test(label(n.expression.name)));
+      kinds.set(n, KINDS[type.symbol?.name] || (named ? named[1] : null));
+    }
     return kinds.get(n);
   }
 
   // ---- Entries ----
 
   // {at: the call that is given the options, hook: whether that is a hook of the library, what: "loads" or "sends",
-  //  options: the object, fn: the function that sends the request, key: the code of its key}
+  //  options: the object, fn: the function that sends the request, key: the code of its key}. With tRPC there is no
+  // function that sends a request, but *use*: what is asked, as in trpc.mjs.
   function entries() {
     if (found) return found;
     found = [];
     if (!isUsed) return found;
     for (const source of code.ourSources()) {
-      if (TEST_FILE.test(siteOf(source).file) || !/queryFn|mutationFn|queryKey|react-query/.test(source.text)) continue;
+      const isLikely = trpc.isUsed || /queryFn|mutationFn|queryKey|react-query/.test(source.text);
+      if (TEST_FILE.test(siteOf(source).file) || !isLikely) continue;
       (function look(n) {
         if (ts.isObjectLiteralExpression(n)) {
           const given = (name) => ownField(n, name);
@@ -100,8 +115,21 @@ export function openQueries(ts, code, values) {
               found.push({ at, isHook, what, options: n, fn: functionOf(queryFn || mutationFn), key });
             }
         }
+        const use = trpc.useOf(n);
+        if (use && (HOOK.test(use.kind) || use.kind === "made")) {
+          const isSend = use.kind === "mutation" || Boolean(trpc.procedureOf(use)?.isChange);
+          const about = {
+            what: isSend ? "sends" : "loads",
+            options: use.options,
+            fn: null,
+            key: isSend ? null : n,
+            use,
+          };
+          for (const { at, isHook, isEarly } of use.kind === "made" ? madeFor(n) : [{ at: n, isHook: true }])
+            found.push({ at, isHook, isEarly, ...about });
+        }
         // `useQuery(key, fn)` and `useMutation(fn)`, as before version 5.
-        if (ts.isCallExpression(n) && /^(query|infinite|mutation|fetch)$/.test(kindOf(n))) {
+        else if (ts.isCallExpression(n) && /^(query|infinite|mutation|fetch)$/.test(kindOf(n))) {
           const [first, second] = n.arguments;
           const isSend = kindOf(n) === "mutation";
           const fn = functionOf(isSend ? first : second);
@@ -119,6 +147,15 @@ export function openQueries(ts, code, values) {
       })(source);
     }
     return found;
+  }
+
+  // Where options made by tRPC are used: `useQuery(trpc.post.all.queryOptions())`.
+  function madeFor(n) {
+    const handed = handedTo(n);
+    if (handed.length) return handed;
+    // `api.useQueries((t) => [t.post.all()])`
+    const many = ts.findAncestor(n, (up) => ts.isCallExpression(up) && /^use\w*Queries$/.test(calledText(up)));
+    return many ? [{ at: many, isHook: true }] : [];
   }
 
   function ownField(object, name) {
@@ -147,7 +184,9 @@ export function openQueries(ts, code, values) {
       if (kind === "options") return next(parent);
       if (kind) return [];
       const fn = functionOf(parent.expression);
-      return fn && hooksIn(fn).length ? [{ at: parent, isHook: false }] : [];
+      if (!fn) return [];
+      if (hooksIn(fn).length) return [{ at: parent, isHook: false }];
+      return hooksIn(fn, /^fetch$/).length ? [{ at: parent, isHook: false, isEarly: true }] : [];
     }
     if (ts.isArrayLiteralExpression(parent) || ts.isSpreadAssignment(parent) || ts.isSpreadElement(parent))
       return next(ts.isArrayLiteralExpression(parent) ? parent : parent.parent);
@@ -186,10 +225,10 @@ export function openQueries(ts, code, values) {
   }
 
   // The hooks of the library inside *fn*.
-  function hooksIn(fn) {
+  function hooksIn(fn, wanted = HOOK) {
     const hooks = [];
     (function look(n) {
-      if (HOOK.test(kindOf(n))) hooks.push(n);
+      if (wanted.test(kindOf(n))) hooks.push(n);
       ts.forEachChild(n, look);
     })(fn.body);
     return hooks;
@@ -197,7 +236,8 @@ export function openQueries(ts, code, values) {
 
   function calledText(call) {
     const { expression } = call;
-    return label(ts.isPropertyAccessExpression(expression) ? expression.name : expression);
+    const name = ts.isPropertyAccessExpression(expression) ? expression.name : expression;
+    return ts.isIdentifier(name) ? label(name) : "";
   }
 
   // ---- Which request belongs to which entry ----
@@ -322,6 +362,12 @@ export function openQueries(ts, code, values) {
   }
 
   function fieldOf({ node, frames }, name, depth = 0) {
+    // `trpc.post.all.queryFilter(input, { exact: true })`
+    if (isMade(node)) {
+      if (name === "queryKey") return [{ node, frames }];
+      const { options } = trpc.useOf(node);
+      return options ? resolve(options, frames, depth + 1).flatMap((owner) => fieldOf(owner, name, depth + 1)) : [];
+    }
     if (!ts.isObjectLiteralExpression(node)) return [];
     for (const p of [...node.properties].reverse()) {
       if (ts.isSpreadAssignment(p)) {
@@ -333,13 +379,39 @@ export function openQueries(ts, code, values) {
     return [];
   }
 
+  function isMade(n) {
+    return /^(made|filter)$/.test(trpc.useOf(n)?.kind);
+  }
+
   // ---- Keys ----
 
   // A key as a list of items: {texts} what it can say, {fields} for an object, {isRest} for items that are not known.
+  // A key of tRPC is one item: {path, type, input}.
   function keysFrom(n, frames = []) {
-    return resolve(n, frames).map(({ node, frames }) =>
-      ts.isArrayLiteralExpression(node) ? itemsIn(node, frames) : [{ texts: textsOf(node, frames) }],
-    );
+    return resolve(n, frames).map(({ node, frames }) => {
+      const use = trpc.useOf(node);
+      if (use) return [trpcKey(use, frames)];
+      return ts.isArrayLiteralExpression(node) ? itemsIn(node, frames) : [{ texts: textsOf(node, frames) }];
+    });
+  }
+
+  function trpcKey({ path, type, input }, frames = []) {
+    const isNone = !input || /^(undefined|skipToken)$/.test(input.getText());
+    return { path: path ? path.split(".") : [], type, input: isNone ? null : itemOf(input, frames) };
+  }
+
+  // `post` is the start of `post.all`, and `{ limit: 9 }` is part of `{ limit: 9, sort: "new" }`.
+  function matchesPath(wanted, key, isExact) {
+    if (!wanted?.path || !key?.path) return false;
+    if (wanted.path.some((name, i) => key.path[i] !== name)) return false;
+    if (isExact && wanted.path.length !== key.path.length) return false;
+    if (wanted.type && key.type && wanted.type !== key.type) return false;
+    if (!wanted.input) return !isExact || !key.input;
+    if (!key.input) return false;
+    const [a, b] = [wanted.input, key.input];
+    if (!a.fields || !b.fields) return isSame(a.texts || [HOLE], b.texts || [HOLE]);
+    if (isExact && [...b.fields.keys()].some((name) => name !== "cursor" && !a.fields.has(name))) return false;
+    return [...a.fields].every(([name, texts]) => b.fields.has(name) && isSame(texts, b.fields.get(name)));
   }
 
   function itemsIn(list, frames) {
@@ -382,6 +454,7 @@ export function openQueries(ts, code, values) {
 
   // Whether *filter* is the start of *key*, as React Query compares them. An object matches one that has more fields.
   function matches(filter, key, isExact) {
+    if (filter[0]?.path || key[0]?.path) return matchesPath(filter[0], key[0], isExact);
     if (isExact && filter.length !== key.length) return false;
     const isAlike = (wanted, i) => {
       const item = key[i];
@@ -453,7 +526,7 @@ export function openQueries(ts, code, values) {
   // The entries that load data and pass *isWanted*, with the requests each sends: [{entry, requests}].
   function loading(isWanted) {
     return entries()
-      .filter((entry) => entry.what === "loads" && kindOf(entry.at) !== "fetch")
+      .filter((entry) => entry.what === "loads" && !entry.isEarly && kindOf(entry.at) !== "fetch")
       .map((entry) => {
         const own = requests.filter((r) => r.entry === entry);
         // With the address from outside, the key can be from there too, so each place counts on its own.
@@ -466,9 +539,12 @@ export function openQueries(ts, code, values) {
   // What `invalidateQueries(...)` loads again: {found, shown, why}. *why* says what stopped it from being read.
   function loadedAgain(call) {
     const [given] = call.arguments;
-    if (!given) return { found: [], why: "everything that is on the screen is loaded again" };
+    const everything = { found: [], why: "everything that is on the screen is loaded again" };
+    const own = trpc.useOf(call); // `utils.post.all.invalidate(input)`
+    if (own ? !own.path : !given) return everything;
+    if (own) return whatLoads([[trpcKey(own)]], false);
     const options = resolve(given);
-    const objects = options.filter(({ node }) => ts.isObjectLiteralExpression(node));
+    const objects = options.filter(({ node }) => ts.isObjectLiteralExpression(node) || isMade(node));
     if (objects.some((o) => fieldOf(o, "refetchType").some(({ node }) => node.text === "none")))
       return { found: [], isOnlyMarked: true };
     const picks = objects.flatMap((o) => fieldOf(o, "predicate"));
@@ -488,9 +564,20 @@ export function openQueries(ts, code, values) {
       return { found, why: found.length ? null : "a function picks what is loaded again" };
     }
     if (!wanted.length) return { found: [], why: "what is loaded again cannot be read from the code" };
+    if (wanted.some(([first]) => first.path && !first.path.length)) return everything;
+    return whatLoads(wanted, isExact);
+  }
+
+  function whatLoads(wanted, isExact) {
     const found = loading((key) => wanted.some((w) => matches(w, key, isExact)));
     const shown = wanted[0].map((item) =>
-      item.fields ? "{…}" : item.isRest ? "…" : item.texts[0].replaceAll(HOLE, "{…}"),
+      item.path
+        ? item.path.join(".") + (item.input ? " with other input" : "")
+        : item.fields
+          ? "{…}"
+          : item.isRest
+            ? "…"
+            : item.texts[0].replaceAll(HOLE, "{…}"),
     );
     return {
       found,
@@ -500,7 +587,8 @@ export function openQueries(ts, code, values) {
 
   // The entries that show what `setQueryData(key, ...)` puts under a key.
   function keptUnder(call) {
-    const wanted = keysFrom(call.arguments[0]).filter((key) => !isUnreadable(key));
+    const own = trpc.useOf(call);
+    const wanted = own ? [[trpcKey(own)]] : keysFrom(call.arguments[0]).filter((key) => !isUnreadable(key));
     return loading((key) => wanted.some((w) => matches(w, key, true))).map(({ entry }) => entry);
   }
 
@@ -590,18 +678,29 @@ export function openQueries(ts, code, values) {
       handler: link.handler,
       confidence: link.confidence,
     }));
-    if (!isUsed) return all;
+    if (!isUsed && !trpc.isUsed) return all;
+    const runs = (what, at, use, confidence = "proven") => {
+      const made = trpc.procedureOf(use);
+      if (made)
+        all.push({ what, site: siteOf(at), handler: { file: siteOf(made.call).file, name: made.name }, confidence });
+    };
+    for (const { at, what, use } of entries()) if (use) runs(what, at, use);
+    for (const use of trpc.uses())
+      if (use.kind === "ask") runs(trpc.procedureOf(use)?.isChange ? "sends" : "loads", use.at, use);
     for (const source of code.ourSources()) {
       if (TEST_FILE.test(siteOf(source).file)) continue;
       (function look(n) {
-        if (kindOf(n) === "again")
-          for (const { link } of loadedAgain(n).found.flatMap((x) => x.requests))
+        if (kindOf(n) === "again") {
+          const { found } = loadedAgain(n);
+          for (const { entry } of found) if (entry.use) runs("again", n.expression.name || n, entry.use, "likely");
+          for (const { link } of found.flatMap((x) => x.requests))
             all.push({
               what: "again",
               site: siteOf(n.expression.name || n),
               handler: link.handler,
               confidence: "likely",
             });
+        }
         ts.forEachChild(n, look);
       })(source);
     }

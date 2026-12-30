@@ -105,7 +105,10 @@ export interface Tl_Fetch {
   <FnData = any>(key: any, fn?: any, options?: any): Promise<FnData>;
 }
 export interface Tl_Again { (filters?: any, options?: any, more?: any): Promise<void> }
-export interface Tl_SetData { <Data = any>(key: any, data?: Data | undefined | ((old: Data | undefined) => Data | undefined), options?: any): Data | undefined }
+export interface Tl_Key<Data> extends ReadonlyArray<unknown> { tl_data: Data }
+export interface Tl_SetData {
+  <Data>(key: Tl_Key<Data>, data?: Data | undefined | ((old: Data | undefined) => Data | undefined), options?: any): Data | undefined;
+ <Data = any>(key: any, data?: Data | undefined | ((old: Data | undefined) => Data | undefined), options?: any): Data | undefined }
 export interface QueryFilters { queryKey?: any; exact?: boolean; type?: string; predicate?: (query: Query) => boolean; [option: string]: any }
 export type InvalidateQueryFilters = QueryFilters;
 export interface Query<A = any, B = Error, C = A, D = any> { queryKey: any; queryHash: string; state: any; meta?: any; options: any; [more: string]: any }
@@ -127,6 +130,7 @@ export declare class QueryClient {
   ensureInfiniteQueryData: Tl_Fetch;
   setQueryData: Tl_SetData;
   setQueriesData: Tl_SetData;
+  getQueryData<Data>(key: Tl_Key<Data>): Data | undefined;
   getQueryData<Data = any>(key: any): Data | undefined;
   getQueriesData<Data = any>(filters: any): [any, Data | undefined][];
   getQueryState(key: any): any;

@@ -41,7 +41,7 @@ export function openTrace(ts, sys, code, facts) {
   const { program, checker, label, functionName, siteOf, isOurs, callAt } = code;
   const convexRefs = code.convexRefs();
   const serverActions = openServerActions(ts, code);
-  const { swr, queries } = facts;
+  const { swr, queries, trpc } = facts;
 
   const links = new Map(); // call -> the requests it sends
   for (const link of facts.links) {
@@ -105,7 +105,8 @@ export function openTrace(ts, sys, code, facts) {
         // SWR keeps the answer under its key, so a second hook with the same key does not ask again.
         rest.title = rest.title
           .replace(/^Sends/, "Shares the answer to")
-          .replace(/^queryFn runs$/, "Shares the answer");
+          .replace(/^queryFn runs$/, "Shares the answer")
+          .replace(/^Runs (\S+) on the server$/, "Shares the answer of $1");
         children = [];
       } else if (answer) loaded.add(answer);
       if (flat.length < MAX_STEPS) flat.push({ depth, ...rest });
@@ -236,7 +237,12 @@ export function openTrace(ts, sys, code, facts) {
     const at = siteOf(name || n);
     if (swr.kindOf(n) && swr.kindOf(n) !== "mutate") return hook(n, name || n, when, add);
     if (queries.isLoading(n)) return query(n, name || n, when, add);
-    if (queries.isHook(n) || queries.kindOf(n) === "options") return; // Only prepares what is sent later.
+    const kind = queries.kindOf(n);
+    if (queries.isHook(n) || /^(options|made)$/.test(kind)) return; // Only prepares what is sent later.
+    if (kind === "ask") {
+      for (const arg of args) walk(arg, when, add);
+      return add(procedureStep(trpc.useOf(n), name || n, when));
+    }
     const known = { sent: links.get(n), stored: storedAt(n, text), ref: refIn(args) };
     const isFact = known.sent || known.stored || known.ref;
     const either = isFact || ts.isNewExpression(n) ? [] : targets(n.expression);
@@ -244,8 +250,8 @@ export function openTrace(ts, sys, code, facts) {
     const isRequest = either.some((t) => t.action) && serverActions.isInBrowser(n.getSourceFile());
     const asked = loadedBy(n, callee);
     if (asked) return loadAgain(n, asked, name || n, when, add);
-    if (callee.query || queries.kindOf(n) === "send") return useOfQuery(n, callee, name || n, when, add);
-    if (queries.kindOf(n) === "again") return queryAgain(n, name || n, when, add);
+    if (callee.query || kind === "send") return useOfQuery(n, callee, name || n, when, add);
+    if (kind === "again") return queryAgain(n, name || n, when, add);
 
     // A function written in the call, or named in it, runs here unless one of our own functions decides when.
     for (const arg of args) {
@@ -327,7 +333,12 @@ export function openTrace(ts, sys, code, facts) {
         if (fn) given.set(parameter, action ? args[i] : fn);
         if (fn) for (const [inner, value] of captured) given.set(inner, value);
         // A hook of our own can be given an address, or options with the function that loads the data.
-        if (!fn && args[i] && queries.isUsed && (isOptions(args[i]) || queries.takesAddress(callee.fn)))
+        if (
+          !fn &&
+          args[i] &&
+          (queries.isUsed || trpc.isUsed) &&
+          (isOptions(args[i]) || queries.takesAddress(callee.fn))
+        )
           given.set(parameter, args[i]);
       });
       return add(into(callee.fn, `${text || nameOf(callee.fn)} runs`, name || n, when, given, callee.sure));
@@ -376,14 +387,20 @@ export function openTrace(ts, sys, code, facts) {
   // `useQuery({ queryFn })` runs that function, unless it is switched off.
   function query(n, at, when, add) {
     const [first, second] = n.arguments;
-    for (const options of queryOptions(n)) {
+    const use = trpc.useOf(n);
+    for (const options of use ? [use.options] : queryOptions(n)) {
       const enabled = optionOf(options, "enabled");
       if (enabled?.kind === ts.SyntaxKind.FalseKeyword) continue;
       const isAsked = enabled && enabled.kind !== ts.SyntaxKind.TrueKeyword && !ts.isFunctionLike(enabled);
       const moment = isAsked ? [...when, brief(enabled)] : when;
+      if (use) {
+        add(procedureStep(use, at, moment));
+        continue;
+      }
       const s = sentBy(options, "queryFn", "queryFn runs", at, moment);
-      if (s) add({ ...s, answer: literalKey(optionOf(options, "queryKey")) });
+      if (s) add({ ...s, answer: s.answer || literalKey(optionOf(options, "queryKey")) });
     }
+    if (use) return;
     // `useQuery(key, fn)`, as before version 5.
     if (second && !isOptions(first)) {
       const t = target(second);
@@ -406,17 +423,50 @@ export function openTrace(ts, sys, code, facts) {
 
   function isOptions(n) {
     n = n && ts.skipOuterExpressions(n);
-    return Boolean(n && ts.isObjectLiteralExpression(n) && n.properties.length);
+    return Boolean(n && ((ts.isObjectLiteralExpression(n) && n.properties.length) || trpc.useOf(n)?.kind === "made"));
+  }
+
+  // An object with options, or the call of tRPC that makes one.
+  function hasOptions(object) {
+    return object && !object.passed && (ts.isObjectLiteralExpression(object) || trpc.useOf(object));
+  }
+
+  // A procedure of tRPC runs on the server, after the checks it is built with.
+  function procedureStep(use, at, when, isAgain = false) {
+    const made = trpc.procedureOf(use);
+    const site = siteOf(at);
+    const title = `Runs ${use.path} on the server${isAgain ? " again" : ""}`;
+    if (!made?.fn) return step("gap", `${title}, but its code was not found`, site, { when });
+    const first = made.before.flatMap((fn) => follow(fn).steps.filter((s) => !s.weak));
+    const { to, children } = inside(made.fn);
+    return step("network", title, site, {
+      to,
+      children: [...first, ...children],
+      when,
+      answer: isAgain || /^(ask|mutation)$/.test(use.kind) || !isPlainText(use.input) ? null : answerOf(use),
+    });
+  }
+
+  // Hooks that ask the same with the same input share one answer.
+  function answerOf({ path, type, input }) {
+    return `trpc ${path} ${type} ${input ? input.getText().replace(/\s+/g, "") : ""}`;
+  }
+
+  function isPlainText(n) {
+    if (!n || ts.isLiteralExpression(n)) return true;
+    return (
+      ts.isObjectLiteralExpression(n) &&
+      n.properties.every((p) => ts.isPropertyAssignment(p) && isPlainText(ts.skipOuterExpressions(p.initializer)))
+    );
   }
 
   // The code given for a field of *options*, through variables, spreads and our own functions.
   function optionOf(options, name) {
     const [, value] = asking(() => {
       const object = valueOf(options);
-      if (!object || object.passed || !ts.isObjectLiteralExpression(object)) return null;
-      return field(object, name, (m) => m, 0);
+      return hasOptions(object) ? field(object, name, (m) => m, 0) : null;
     });
-    return value && !value.passed && value.kind ? ts.skipOuterExpressions(value) : null;
+    return value && !value.passed && !value.use && value.kind ? ts.skipOuterExpressions(value) : null;
   }
 
   // A function among *options*, with what it needs to be followed.
@@ -425,6 +475,7 @@ export function openTrace(ts, sys, code, facts) {
       const object = valueOf(options);
       return object && !object.passed ? field(object, name, (m) => valueOf(m), 0) : null;
     });
+    if (fn?.use) return fn;
     if (!fn || fn.passed || !fn.kind || !ts.isFunctionLike(fn) || !fn.body) return null;
     return { ...learned, fn, action: learned.action };
   }
@@ -433,6 +484,7 @@ export function openTrace(ts, sys, code, facts) {
   function sentBy(options, name, title, at, when) {
     const t = optionTarget(options, name);
     if (!t) return null;
+    if (t.use) return procedureStep(t.use, at, when);
     if (t.action && serverActions.isInBrowser(options.getSourceFile())) return serverStep(t.action, at, when);
     // Where the address comes from whoever uses the hook, the request is told apart by that place.
     const given = queries.requestsOf(t.fn).filter((r) => r.isOutside);
@@ -477,7 +529,13 @@ export function openTrace(ts, sys, code, facts) {
   // For a call to `mutate`: the hook it comes from, with its options and what was filled in on the way.
   function mutationOf(n, callee = target(n.expression)) {
     const made = callee.query;
-    if (!made || queries.kindOf(made.hook) !== "mutation" || !made.hook.arguments[0]) return null;
+    if (!made || queries.kindOf(made.hook) !== "mutation") return null;
+    const own = trpc.useOf(made.hook); // `api.post.create.useMutation(options)`
+    if (own) {
+      const find = (name) => own.options && withGiven(callee.captured, () => optionTarget(own.options, name));
+      return { hook: made.hook, options: own.options, run: { use: own }, find };
+    }
+    if (!made.hook.arguments[0]) return null;
     const [options, more] = made.hook.arguments;
     const find = (name) => withGiven(callee.captured, () => optionTarget(options, name));
     const isFirst = !isOptions(options) && target(options).fn; // `useMutation(fn, options)`
@@ -505,7 +563,8 @@ export function openTrace(ts, sys, code, facts) {
         if (here) run(optionTarget(here, name), name, moment);
       };
       run(mutation.find("onMutate"), "onMutate", []);
-      if (isOptions(mutation.options)) inner(sentBy(mutation.options, "mutationFn", "mutationFn runs", at, []));
+      if (mutation.run?.use) inner(procedureStep(mutation.run.use, at, []));
+      else if (isOptions(mutation.options)) inner(sentBy(mutation.options, "mutationFn", "mutationFn runs", at, []));
       else if (mutation.run?.fn) inner(asks(mutation.run, "mutationFn runs", at, []));
       then("onSuccess", []);
       then("onError", ["something fails"]);
@@ -524,6 +583,7 @@ export function openTrace(ts, sys, code, facts) {
     const more = { confidence: "likely", reason: "only if something on the screen uses this data" };
     for (const { entry, requests } of found) {
       const steps = requests.map(({ link }) => requestStep(link, siteOf(at), when, true));
+      if (entry.use) steps.push(procedureStep(entry.use, at, when, true));
       if (!steps.length && entry.fn && !running.has(entry.fn)) {
         const s = into(entry.fn, "queryFn runs again", at, when);
         if (s.children.some((c) => !c.weak)) steps.push(s);
@@ -787,7 +847,7 @@ export function openTrace(ts, sys, code, facts) {
     }
     if (!ts.isCallExpression(n)) return null;
 
-    if (swr.kindOf(n) || queries.isHook(n)) return n;
+    if (swr.kindOf(n) || queries.isHook(n) || trpc.useOf(n)) return n;
     if (queries.kindOf(n) === "options") return next(n.arguments[0]);
     const name = calledName(n);
     const text = name ? label(name) : "";
@@ -899,6 +959,12 @@ export function openTrace(ts, sys, code, facts) {
   function field(object, name, next, depth) {
     if (swr.kindOf(object)) return { swr: { hook: object, name } };
     if (queries.isHook(object)) return FROM_QUERY.test(name) ? { query: { hook: object, name } } : null;
+    const use = trpc.useOf(object);
+    if (use?.kind === "made" && /^(queryFn|mutationFn)$/.test(name)) return { use };
+    if (use) {
+      const options = use.options && next(use.options);
+      return options && !options.passed ? field(options, name, next, depth) : null;
+    }
     if (!ts.isObjectLiteralExpression(object)) return null;
     for (const p of [...object.properties].reverse()) {
       if (ts.isSpreadAssignment(p)) {
@@ -1084,6 +1150,8 @@ export function openTrace(ts, sys, code, facts) {
         add(fn, { name, label: "", trigger: "server", component: "" });
       }
     }
+    for (const { name, fn } of trpc.procedures())
+      if (fn && !seen.has(place(siteOf(fn)))) add(fn, { name, label: "", trigger: "server", component: "" });
     for (const { file, name } of serverActions.all()) {
       const fn = exported(file, name);
       if (fn && !seen.has(place(siteOf(fn)))) add(fn, { name, label: "", trigger: "server", component: "" });
@@ -1120,6 +1188,7 @@ export function openTrace(ts, sys, code, facts) {
 
   function runsOnServer(file) {
     const source = program.getSourceFile(full(file));
+    if (trpc.procedures().some((made) => siteOf(made.call).file === file)) return true;
     return ROUTE.test(file) || isConvexFile(file) || Boolean(source && serverActions.marked(source) === "server");
   }
 

@@ -36,7 +36,7 @@ const READS_ONE = /^(get|findUnique(OrThrow)?|findFirst(OrThrow)?|findOne|findBy
 
 export function openRipple(ts, code, facts, known) {
   const { service, program, checker, label, imported, functionName, siteOf, isOurs, isMade, nodeAt, callAt } = code;
-  const { drizzle, swr, queries } = facts;
+  const { drizzle, swr, queries, trpc } = facts;
   const { returnsOf } = openLookup(ts, checker);
   const Kind = ts.SyntaxKind;
   const convexCalls = new Map(); // "convex/goals.ts#create" -> its uses
@@ -127,11 +127,26 @@ export function openRipple(ts, code, facts, known) {
         : args.filter((a) => !ts.isFunctionLike(a)).flatMap((a) => climb(a, [], [], true).follow);
       return [...given, ...behaviour(n)];
     }
+    const added = addedBy(n);
+    if (added.length) return added.flatMap((value) => climb(value, [], [], true).follow);
     if (ts.isReturnStatement(n)) return n.expression ? climb(n.expression, [], [], true).follow : behaviour(n);
     if (ts.isIfStatement(n)) return [...climb(n.expression, [], [], true).follow, ...behaviour(n)];
     if (ts.isStatement(n)) return behaviour(n);
+    if (ts.isCallExpression(n) && trpc.inputTo(n).length) return climb(n.arguments[0], [], [], true).follow;
     if (drizzle.queryOf(n)) return [...saved(n), ...climb(n, [], [], true).follow];
     return climb(n, [], [], true).follow;
+  }
+
+  // For `return next({ ctx: { user } })`: what it adds for the procedures matters, not what comes back.
+  function addedBy(n) {
+    const last = ts.isReturnStatement(n) && n.expression && ts.skipOuterExpressions(n.expression);
+    const given = last && ts.isCallExpression(last) && trpc.isNext(last) ? last.arguments[0] : null;
+    const field = given && ts.isObjectLiteralExpression(given) && given.properties.find((p) => p.name?.text === "ctx");
+    const ctx = field && ts.isPropertyAssignment(field) ? ts.skipOuterExpressions(field.initializer) : null;
+    if (!ctx || !ts.isObjectLiteralExpression(ctx)) return [];
+    return ctx.properties
+      .map((p) => (ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : null))
+      .filter(Boolean);
   }
 
   // Every field written in one call of a query, such as `.set({ name, email })`.
@@ -593,6 +608,15 @@ export function openRipple(ts, code, facts, known) {
         if (path[0] === "!") return done("is called here");
         const inner = take(path, "()");
         if (!inner) return nothing;
+        const waiting = waitingFor(parent, inner);
+        if (waiting.length) {
+          const after = climb(parent, inner, calls);
+          return {
+            text: after.isNothing ? "comes back here" : after.text,
+            part,
+            follow: [...waiting, ...after.follow],
+          };
+        }
         isInside = false; // Each function on the way is named, so the chain can be read without gaps.
         path = inner;
         n = parent;
@@ -706,6 +730,10 @@ export function openRipple(ts, code, facts, known) {
   function onReceiver(call, path, calls) {
     const name = calledText(call);
     if (drizzle.queryOf(call)) return { path: name === "get" ? take(path, "[]") : path };
+    if (path[0] === "!" && trpc.isBuilding(call.expression.expression)) {
+      const made = trpc.madeAt(call);
+      return made ? { stored: fromProcedure(made, path), text: `runs before ${made.name}` } : { path };
+    }
     const stored = known.stored(call, name);
     if (stored && name === "save") {
       return path.length
@@ -768,6 +796,16 @@ export function openRipple(ts, code, facts, known) {
     const kind = queries.kindOf(call);
     const nothing = { isNothing: true };
     if (!kind) return null;
+    const use = trpc.useOf(call);
+    if (use) {
+      if (kind === "key") return { path: [] };
+      if (kind === "filter") return { path: ["queryKey"] };
+      if (kind === "get") return { text: "decides what is read" };
+      if (kind === "again") return { text: "decides what is loaded again" };
+      if (call.arguments[i] === use.input && kind !== "set") return toProcedure(call, use, path);
+      if (kind === "made") return { path };
+      if (kind === "ask") return nothing;
+    }
     if (kind === "options") return { path };
     if (kind === "refetch") return nothing;
     if (kind === "again")
@@ -785,6 +823,11 @@ export function openRipple(ts, code, facts, known) {
     }
     if (kind === "send") return onSending(call, i, path);
     if (kind === "mutation") return onMutation(call, path);
+    if (use) {
+      const given = path[1] === "()" ? path.slice(2) : path.slice(1);
+      if (/^(select|initialData|placeholderData)$/.test(path[0])) return { path: [...dataOf(call, use), ...given] };
+      return path[0] === "enabled" ? { text: "decides when data is loaded" } : nothing;
+    }
     // `useQuery(key, fn)`, as before version 5, reads like `useQuery({ queryKey: key, queryFn: fn })`.
     const isOld = call.arguments.length > 1 && !/^(queryKey|queryFn)$/.test(path[0]) && i < 2 && kind !== "queries";
     if (isOld) path = [i ? "queryFn" : "queryKey", ...path];
@@ -818,23 +861,120 @@ export function openRipple(ts, code, facts, known) {
       [mutation.find("onError"), 1],
       [mutation.find("onSettled"), 2],
     ];
+    const { use } = mutation.run || {};
+    const sent = use ? toProcedure(call, use, path).follow || [] : [];
     const follow = takes.flatMap(([t, at]) => {
-      const parameter = t?.fn.parameters[at];
+      const parameter = t?.fn?.parameters[at];
       const inside = parameter && enter([], call, t.fn, { captured: t.captured, isShifted: true });
       return inside ? bind(parameter.name, path).map((next) => ({ ...next, calls: inside })) : [];
     });
-    return { text: "is given to the mutation", follow };
+    return { text: "is given to the mutation", follow: [...sent, ...follow] };
+  }
+
+  // `mutate(values, { onSuccess: (saved) => ... })`: the functions written at the call get the answer too.
+  function waitingFor(call, path) {
+    const [, later] = queries.kindOf(call) === "send" ? call.arguments : [];
+    const options = later && ts.skipOuterExpressions(later);
+    if (!options || !ts.isObjectLiteralExpression(options)) return [];
+    return options.properties.flatMap((p) => {
+      if (!p.name || !/^(onSuccess|onSettled)$/.test(label(p.name))) return [];
+      const fn = ts.isMethodDeclaration(p) ? p : ts.isPropertyAssignment(p) ? known.target(p.initializer).fn : null;
+      const [parameter] = fn?.parameters || [];
+      return parameter ? bind(parameter.name, path).map((next) => ({ ...next, calls: [], isArrived: true })) : [];
+    });
+  }
+
+  // ---- tRPC ----
+
+  // What is given to a procedure reaches its checks and its function as `input`.
+  function toProcedure(call, use, path) {
+    const text = `is sent to ${use.path} on the server`;
+    const made = trpc.procedureOf(use);
+    // From the server to a form and back takes someone pressing save, so that is as far as this goes.
+    if (!made || isArrived || path[0] === "!") return { text };
+    const follow = [...made.before, made.fn].filter(Boolean).flatMap((fn) => {
+      const inside = enter([], call, fn, { isShifted: true, isRequest: true, wrap: (path) => answerIn(call, path) });
+      const [parameter] = fn.parameters;
+      if (!inside || !parameter) return [];
+      return bind(parameter.name, ["input", ...path]).map((next) => ({ ...next, calls: inside }));
+    });
+    return { text, follow };
+  }
+
+  // Where a hook of tRPC puts an answer.
+  function dataOf(call, use) {
+    return [...(use.isPair ? ["#0"] : ["data"]), ...(use.type === "infinite" ? ["pages", "[]"] : [])];
+  }
+
+  // The part of what *call* gives that an answer ends up in.
+  function answerIn(call, path) {
+    const use = trpc.useOf(call);
+    if (!use || use.kind === "ask") return path;
+    const isGone = path[0] === "!";
+    if (use.kind === "made") {
+      const isChange = trpc.procedureOf(use)?.isChange;
+      return [isChange ? "mutationFn" : "queryFn", ...(isGone ? path : ["()", ...path])];
+    }
+    return isGone ? ["error"] : [...dataOf(call, use), ...path];
+  }
+
+  // *path* of what a procedure gives changed: it comes back wherever the procedure is used.
+  function fromProcedure(made, path) {
+    const given = path[0] === "()" ? path.slice(1) : path;
+    const why = `gets the answer of ${made.name}`;
+    return trpc
+      .uses()
+      .filter((use) => /^(query|infinite|mutation|made|ask)$/.test(use.kind) && trpc.procedureOf(use) === made)
+      .flatMap(({ at, kind }) => {
+        const own = { call: at, calls: [], isArrived: true, why };
+        if (kind !== "mutation" || given[0] === "!") return [{ ...own, path: answerIn(at, given) }];
+        const { follow } = onMutation(at, ["mutationFn", "()", ...given]);
+        return follow.map((next) => (next.call ? { ...next, why } : next));
+      });
+  }
+
+  // The code that a procedure is built from: its function, what runs before it, and what it accepts.
+  function onBuilding(call, i, path) {
+    if (!trpc.isUsed || i > 0) return null;
+    const made = trpc.madeAt(call);
+    if (made) return { text: `is the answer of ${made.name}`, follow: fromProcedure(made, path), isCarried: true };
+    if (trpc.isNext(call)) {
+      const given = path.length ? take(path, "ctx") : path;
+      const own = ts.findAncestor(call, ts.isFunctionLike);
+      if (!given || !own) return { isNothing: true };
+      const follow = trpc
+        .runsAfter(own)
+        .flatMap((fn) => (fn.parameters[0] ? bind(fn.parameters[0].name, ["ctx", ...given]) : []));
+      return { text: "is given to what runs after this check", follow: follow.map((next) => ({ ...next, calls: [] })) };
+    }
+    const checked = trpc.inputTo(call);
+    if (checked.length) {
+      const follow = checked
+        .flatMap(({ fn }) => (fn?.parameters[0] ? bind(fn.parameters[0].name, ["input", ...path]) : []))
+        .map((next) => ({ ...next, calls: [] }));
+      return { text: `decides what ${checked.map((made) => made.name).join(" and ")} accepts`, follow };
+    }
+    const named = trpc.inRouter(call, path[0]);
+    if (named) return { text: `is ${named.name}`, follow: fromProcedure(named, path[1] === "()" ? path.slice(1) : []) };
+    // What `isAuthed` does changes everything that is built with it.
+    const isPart = ts.isPropertyAccessExpression(call.expression) && trpc.isBuilding(call.expression.expression);
+    return isPart && path[0] === "!" ? { path } : null;
   }
 
   // What the functions of a mutation give back: `mutationFn` its answer, `onMutate` what the later ones can put back.
   function onMutation(call, path) {
     const [option, ...rest] = path[0] === "()" || !path.length ? ["mutationFn", ...path] : path;
-    const options = call.arguments.find((a) => ts.isObjectLiteralExpression(ts.skipOuterExpressions(a)));
+    const [first] = call.arguments;
+    const options = trpc.useOf(first)
+      ? trpc.useOf(first).options
+      : call.arguments.find((a) => ts.isObjectLiteralExpression(ts.skipOuterExpressions(a)));
+    if (rest[0] === "()" && /^on(Success|Error|Settled)$/.test(option))
+      return { text: "is used when the answer comes back" };
     if (rest[0] !== "()" || !/^(mutationFn|onMutate)$/.test(option)) return { isNothing: true };
     const given = rest.slice(1);
     const isAnswer = option === "mutationFn";
     const take = (name, at) => {
-      const p = options && ts.skipOuterExpressions(options).properties.find((p) => p.name && label(p.name) === name);
+      const p = options && ts.skipOuterExpressions(options).properties?.find((p) => p.name && label(p.name) === name);
       const fn =
         p && (ts.isMethodDeclaration(p) ? p : ts.isPropertyAssignment(p) ? known.target(p.initializer).fn : null);
       const parameter = fn?.parameters[at];
@@ -848,6 +988,7 @@ export function openRipple(ts, code, facts, known) {
     const back = [
       ["data", ...given],
       ["mutateAsync", "()", ...given],
+      ["mutate", "()", ...given],
     ].map((path) => ({ call, path, calls: [], isArrived: true }));
     return {
       text: "comes back from the mutation here",
@@ -876,10 +1017,11 @@ export function openRipple(ts, code, facts, known) {
     }
     if (name === "useRef") return { path: ["current", ...path] };
     if (name === "useMemo") return path[0] === "!" ? { isNothing: true } : { path: take(path, "()") || [] };
-    if (name === "useContext" || name === "use")
+    const isUse = name === "use" && !(owner && trpc.isBuilding(owner)); // React's, not `procedure.use(check)`
+    if (name === "useContext" || isUse)
       return path[0] === "{context}" ? { path: path.slice(1) } : path.length ? { isNothing: true } : { path };
 
-    const loading = onLoading(call, i, path) || onQueries(call, i, path);
+    const loading = onLoading(call, i, path) || onQueries(call, i, path) || onBuilding(call, i, path);
     if (loading) return loading;
 
     // Stored.
@@ -1264,7 +1406,7 @@ export function openRipple(ts, code, facts, known) {
         follow: [
           {
             call: last.call,
-            path: isSafe ? ["data", ...path] : path,
+            path: isSafe ? ["data", ...path] : last.wrap ? last.wrap(path) : path,
             calls: before,
             ...(isBack && { isArrived: true }),
           },
@@ -1292,7 +1434,7 @@ export function openRipple(ts, code, facts, known) {
 
   function isSent(call) {
     if (known.links(call) || known.refIn(call.arguments) || /^useSWR/.test(swr.kindOf(call))) return true;
-    if (/^(query|infinite|queries)$/.test(queries.kindOf(call))) return true;
+    if (/^(query|infinite|queries|ask)$/.test(queries.kindOf(call))) return true;
     const { convex, action } = known.target(call.expression);
     return Boolean(convex || (action && known.isInBrowser(call)));
   }

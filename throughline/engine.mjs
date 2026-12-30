@@ -16,6 +16,8 @@ import { openRepo } from "./repo.mjs";
 import { openRipple } from "./ripple.mjs";
 import { openSwr, swrTypes } from "./swr.mjs";
 import { openTrace } from "./trace.mjs";
+import { trpcTypes } from "./trpc-types.mjs";
+import { openTrpc } from "./trpc.mjs";
 import { openValues } from "./values.mjs";
 
 // *files*: path -> text for the repo. *libs*: the declaration files that come with TypeScript. *packages*: types of
@@ -26,7 +28,16 @@ export function openEngine(ts, files, libs, packages = {}) {
   const { folderOf, texts, dependsOn } = readPackages(own);
   const sys = memorySystem(
     ts,
-    { ...packages, ...drizzleTypes(own), ...swrTypes(own), ...queryTypes(own), ...own, ...texts, ...prisma.types },
+    {
+      ...packages,
+      ...drizzleTypes(own),
+      ...swrTypes(own),
+      ...queryTypes(own),
+      ...trpcTypes(own),
+      ...own,
+      ...texts,
+      ...prisma.types,
+    },
     libs,
     folderOf,
   );
@@ -142,7 +153,8 @@ function gatherFacts(ts, code, routes, prismaModels) {
   const swr = openSwr(ts, code, values);
   const { links, gaps } = linkFetches(ts, code, routes, values, swr);
   swr.learn(links);
-  const queries = openQueries(ts, code, values);
+  const trpc = openTrpc(ts, code);
+  const queries = openQueries(ts, code, values, trpc);
   queries.learn(links);
   const others = findDatabaseSteps(ts, code, prismaModels);
   const drizzle = openDrizzle(ts, code);
@@ -164,6 +176,7 @@ function gatherFacts(ts, code, routes, prismaModels) {
     drizzle,
     swr,
     queries,
+    trpc,
     gaps: [...gaps, ...unresolved.map(({ file, line, op, reason }) => ({ site: { file, line }, op, reason }))],
   };
 }
