@@ -154,6 +154,7 @@ function MapView({ map, light, shown, source }) {
     order.forEach((key, i) => (places[key] = { x: left(column), y: TOP + (i + 0.5) * row }));
   });
   const common = new Set(map.common.map((name) => `t:${name}`));
+  const isCrowded = map.edges.length > 200;
   const scroll = useRef(null);
 
   // Bring what is lit into view when the map is taller than the window.
@@ -173,7 +174,7 @@ function MapView({ map, light, shown, source }) {
     "div",
     {
       ref: scroll,
-      className: `tl-map${light ? " lit" : ""}${light?.kind === "ripple" ? " ripple" : ""}`,
+      className: `tl-map${isCrowded ? " crowded" : ""}${light ? " lit" : ""}${light?.kind === "ripple" ? " ripple" : ""}`,
       style: { height },
       onClick: (event) => event.target === event.currentTarget && light && showStart(),
     },

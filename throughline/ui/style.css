@@ -26,7 +26,9 @@
 .tl-map{position:relative;min-width:620px;min-height:100%;background-image:radial-gradient(var(--border) 1px,transparent 1px);background-size:20px 20px}
 .tl-map svg{position:absolute;inset:0;width:100%;pointer-events:none}
 .tl-map path{fill:none;stroke:var(--t2);stroke-width:1;opacity:.28}
+.tl-map.crowded path{opacity:.09}
 .tl-map.lit path{opacity:.05}
+.tl-map.crowded.lit path:not(.on){opacity:0}
 .tl-map.lit path.on{stroke:var(--acc);stroke-width:2;opacity:1;animation:tl-in .35s both}
 .tl-map.ripple path.on{stroke:var(--orange)}
 @keyframes tl-in{from{opacity:0}}
