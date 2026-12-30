@@ -1,0 +1,16 @@
+# Database steps in shadcn-ui/taxonomy at 298a885 (Prisma). Format: file:line operation model.
+# From a text search, read through by hand. Written before Prisma was supported.
+app/(dashboard)/dashboard/page.tsx:23 findMany Post
+app/(editor)/editor/[postId]/page.tsx:10 findFirst Post
+app/api/posts/[postId]/route.ts:28 delete Post
+app/api/posts/[postId]/route.ts:63 update Post
+app/api/posts/[postId]/route.ts:85 count Post
+app/api/posts/route.ts:23 findMany Post
+app/api/posts/route.ts:55 count Post
+app/api/posts/route.ts:69 create Post
+app/api/users/[userId]/route.ts:33 update User
+app/api/webhooks/stripe/route.ts:35 update User
+app/api/webhooks/stripe/route.ts:57 update User
+lib/auth.ts:32 findUnique User
+lib/auth.ts:84 findFirst User
+lib/subscription.ts:10 findFirst User
