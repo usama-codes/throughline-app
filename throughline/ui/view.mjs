@@ -78,7 +78,10 @@ function QuestionBox({ state }) {
   };
   const describe = (row) =>
     row.question
-      ? [`Ask: ${row.question.trim()}`, "Sends names from this repo to Google Gemini, then the code of the files it picks"]
+      ? [
+          `Ask: ${row.question.trim()}`,
+          "Sends names from this repo to Google Gemini, then the code of the files it picks",
+        ]
       : [titleOf(row), [...pageOf(row), detailOf(row)].filter(Boolean).join(" · ")];
   return h(
     "div",

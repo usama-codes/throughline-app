@@ -51,11 +51,18 @@ export async function explain({ question, file, line, code }, ask) {
   const at = line ? sites.findIndex((site) => site.file === file && site.line === line) + 1 : 0;
   const place = at ? `line ${at} and the function it is in` : file || "this app";
   // More thinking than for picking from a list, because this is harder.
-  const { statements, missing } = parsed(await ask(prompt(question, place, numbered(code)), ANSWER, "low"));
+  const once = async () => checked(await ask(prompt(question, place, numbered(code)), ANSWER, "low"), sites);
+  const first = await once();
+  // Nothing it said could be checked. It words its answer differently each time, so it is worth one more try.
+  return first.dropped && !first.statements.length ? once() : first;
+}
+
+function checked(text, sites) {
+  const { statements, missing } = parsed(text);
   const kept = [];
-  for (const { text, line: number, quote } of statements) {
-    const site = placeOf(squeezed(quote), number - 1, sites);
-    if (site) kept.push({ text, site: { file: site.file, line: site.line } });
+  for (const { text: said, line, quote } of statements) {
+    const site = placeOf(squeezed(quote), line - 1, sites);
+    if (site) kept.push({ text: said, site: { file: site.file, line: site.line } });
   }
   return { statements: kept, dropped: statements.length - kept.length, missing: missing.trim() };
 }

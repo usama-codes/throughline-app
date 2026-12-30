@@ -85,9 +85,16 @@ test("A miscounted line is put right when its quote is on only one line", async 
   const said = (quote) => ({ statements: [{ text: "It is checked.", line: 1, quote }], missing: "" });
   const right = await ok(EXPLAIN, says(said("check(limit);")).ask);
   assert.deepEqual(right.statements[0].site, { file: "a.ts", line: 11 });
-  assert.equal((await ok(EXPLAIN, says(said("save()")).ask)).dropped, 1); // too short to be sure
+  assert.equal((await ok(EXPLAIN, says(said("save()"), said("save()")).ask)).dropped, 1); // too short to be sure
   const twice = { ...EXPLAIN, code: [...CODE, { ...CODE[0], file: "c.ts" }] };
-  assert.equal((await ok(twice, says(said("check(limit);")).ask)).dropped, 1);
+  assert.equal((await ok(twice, says(said("check(limit);"), said("check(limit);")).ask)).dropped, 1);
+});
+
+test("When nothing it said can be checked, it is asked once more", async () => {
+  const said = (quote) => ({ statements: [{ text: "It is 5.", line: 1, quote }], missing: "" });
+  const { ask, asked } = says(said("made up"), said("limit = 5"));
+  assert.equal((await ok(EXPLAIN, ask)).statements.length, 1);
+  assert.equal(asked.length, 2);
 });
 
 test("An answer that makes no sense is reported, not shown", async () => {
