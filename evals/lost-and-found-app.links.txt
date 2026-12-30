@@ -1,0 +1,41 @@
+# Network links in lost-and-found-app at 231b8a9, written by reading each call
+# site before the linker existed. Format: calling file:line METHOD route file.
+# "GAP" means the code calls an address that has no route.
+src/lib/auth-context.tsx:79 GET src/app/api/auth/me/route.ts
+src/app/auth/page.tsx:62 POST src/app/api/auth/login/route.ts
+src/app/auth/page.tsx:62 POST src/app/api/auth/signup/route.ts
+src/app/auth/verify-email/page.tsx:36 GET src/app/api/auth/verify-email/route.ts
+src/app/profile/page.tsx:46 PATCH src/app/api/auth/me/route.ts
+src/app/dashboard/page.tsx:49 GET src/app/api/items/route.ts
+src/app/items/page.tsx:56 GET src/app/api/categories/route.ts
+src/app/items/page.tsx:74 GET src/app/api/items/route.ts
+src/app/items/new/page.tsx:47 GET src/app/api/categories/route.ts
+src/app/items/new/page.tsx:215 POST src/app/api/items/route.ts
+src/app/items/[id]/edit/page.tsx:61 GET src/app/api/items/[id]/route.ts
+src/app/items/[id]/edit/page.tsx:62 GET src/app/api/categories/route.ts
+src/app/items/[id]/edit/page.tsx:111 PATCH src/app/api/items/[id]/route.ts
+src/app/items/[id]/page.tsx:79 GET src/app/api/items/[id]/route.ts
+src/app/items/[id]/page.tsx:106 GET src/app/api/items/[id]/contact-info/route.ts
+src/app/items/[id]/page.tsx:162 POST src/app/api/items/[id]/verify-answer/route.ts
+src/app/items/[id]/page.tsx:214 POST src/app/api/items/[id]/request-contact/route.ts
+src/app/items/[id]/page.tsx:234 GET src/app/api/items/[id]/route.ts
+src/app/items/[id]/page.tsx:270 PATCH src/app/api/items/[id]/route.ts
+src/app/items/[id]/page.tsx:320 DELETE src/app/api/items/[id]/route.ts
+src/app/admin/items/page.tsx:52 GET src/app/api/admin/items/route.ts
+src/app/admin/items/page.tsx:79 DELETE src/app/api/admin/items/route.ts
+src/app/admin/users/page.tsx:45 GET src/app/api/admin/users/route.ts
+src/app/admin/users/page.tsx:56 PATCH src/app/api/admin/users/route.ts
+src/app/admin/users/page.tsx:94 PATCH src/app/api/admin/users/route.ts
+frontend/src/lib/auth-context.tsx:77 GET frontend/src/app/api/auth/me/route.ts
+frontend/src/app/auth/page.tsx:36 POST frontend/src/app/api/auth/login/route.ts
+frontend/src/app/auth/page.tsx:36 POST frontend/src/app/api/auth/signup/route.ts
+frontend/src/app/profile/page.tsx:42 PATCH frontend/src/app/api/auth/me/route.ts
+frontend/src/app/dashboard/page.tsx:50 GET frontend/src/app/api/items/route.ts
+frontend/src/app/items/page.tsx:54 GET frontend/src/app/api/categories/route.ts
+frontend/src/app/items/page.tsx:72 GET frontend/src/app/api/items/route.ts
+frontend/src/app/items/new/page.tsx:43 GET frontend/src/app/api/categories/route.ts
+frontend/src/app/items/new/page.tsx:79 POST frontend/src/app/api/items/route.ts
+frontend/src/app/items/[id]/page.tsx:71 GET frontend/src/app/api/items/[id]/route.ts
+frontend/src/app/items/[id]/page.tsx:104 POST frontend/src/app/api/items/[id]/verify-answer/route.ts
+frontend/src/app/items/[id]/page.tsx:123 GET frontend/src/app/api/items/[id]/route.ts
+frontend/src/app/items/[id]/page.tsx:141 GAP

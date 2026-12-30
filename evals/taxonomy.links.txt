@@ -1,0 +1,7 @@
+# Network links in shadcn-ui/taxonomy at 298a8857, a public repo the linker was
+# not designed around. Written by reading each call site before the first run.
+components/billing-form.tsx:37 GET app/api/users/stripe/route.ts
+components/editor.tsx:91 PATCH app/api/posts/[postId]/route.ts
+components/post-create-button.tsx:24 POST app/api/posts/route.ts
+components/post-operations.tsx:29 DELETE app/api/posts/[postId]/route.ts
+components/user-name-form.tsx:49 PATCH app/api/users/[userId]/route.ts

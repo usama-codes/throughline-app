@@ -9,7 +9,8 @@
   "files": [
     "index.html",
     "vendor",
-    "cli"
+    "cli",
+    "throughline"
   ],
   "engines": {
     "node": ">=18"

@@ -1,3 +1,4 @@
 vendor/** linguist-vendored whitespace=-trailing-space,-space-before-tab
 vendor/**/*.wasm binary
 vendor/**/*.woff2 binary
+throughline/vendor/** linguist-vendored -diff whitespace=-trailing-space,-space-before-tab
