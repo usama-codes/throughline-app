@@ -60,8 +60,9 @@ Your browser                                              Server (api/ask.mjs)
 ```
 
 The hard part is following a request across the network. `useMutation(api.goals.create)` and
-`` fetch(`/api${path}`) `` are not function calls, so an editor's "find references" stops there. Throughline works out
-which server code each one runs.
+`` fetch(`/api${path}`) `` are not function calls, so an editor's "find references" stops there. A server action has the
+opposite problem: `execute(data)` looks like an ordinary call, and nothing at that line says it is a request or names the
+action. Throughline works out which server code each one runs.
 
 ## Measured results
 
@@ -72,6 +73,9 @@ Answer keys were written from the source first, then compared with what the tool
 | `fetch` to its Next.js route | lost-and-found-app, taxonomy | 42 of 42, none invented |
 | Code to its database table | raqam-ai (Convex), lost-and-found-app (Mongoose) | 258 of 258, none invented |
 | Code to its database table, Prisma | taxonomy, umami | 227 of 227, none invented |
+| Server actions: where the browser runs one | 63 places in a Trello clone, saas-starter and Dub | 63 of 63, none invented |
+| Server actions: Trace, steps found | 11 requests in the Trello clone and Dub | 52 of 52, none extra |
+| Server actions: Ripple, places found | 7 lines in all three | 30 of 31, and 36 extra |
 | Monorepo: Trace, steps found | 8 requests in two repos | 25 of 28, none extra |
 | Monorepo: Ripple, places found | 6 lines in the same two repos | 39 of 39, and 19 extra |
 | Monorepo: calls to functions shared between packages | 26 functions in Dub | 90 of 90 |
@@ -86,8 +90,9 @@ Answer keys were written from the source first, then compared with what the tool
 
 **Read these with care.** The keys were written by an AI assistant that helped build this, at the owner's request, and
 no outsider has checked them. The network, Convex and Mongoose scores are from after their first mistakes were fixed; the
-Prisma one is from its first run; the monorepo ones are from after the mistakes they showed were fixed. Trace and Ripple
-have tests for Prisma but no scored answers yet. Expect less on a new repo. Method: [evals/by-hand.md](evals/by-hand.md).
+Prisma one is from its first run; the monorepo ones, and Ripple through server actions, are from after the mistakes they
+showed were fixed. Trace and Ripple have tests for Prisma but no scored answers yet. Expect less on a new repo.
+Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
 node evals/score.mjs path/to/raqam-ai                                      # everything without AI
@@ -99,7 +104,8 @@ npm test
 
 - TypeScript with the Next.js App Router, Convex, Mongoose or Prisma. Other databases are not recognised yet.
 - For Prisma, raw SQL is not read, and tables reached only through `include` or a nested write are not listed.
-- Only `fetch` and Convex calls are followed across the network, not axios, tRPC or server actions.
+- `fetch`, Convex calls and server actions are followed across the network, not axios or tRPC.
+- For server actions, what is typed into a form field is not followed to the `formData.get("title")` that reads it.
 - In a monorepo, a package is followed to its source, but not to files that are only made by a build.
 - Large repos are slow: Dub (2,320 files) takes about a minute and a half to open by name, and 1 GB of memory.
 - A function handed to a component as a prop is not followed from inside that component. Trace says so.

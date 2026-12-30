@@ -57,9 +57,10 @@ export function nameOf(key) {
   const inApp = name.match(/^(.*?)(?:src\/)?app\/(.*\/)?(page|layout|route)\.\w+$/);
   if (!inApp)
     return name
+      .replace(/\.[cm]?[jt]sx?$/, "")
+      .replace(/(.)\/index$/, "$1") // a folder with one action in it
       .split("/")
-      .pop()
-      .replace(/\.[cm]?[jt]sx?$/, "");
+      .pop();
   const folders = (inApp[2] || "").split("/").filter((folder) => folder && !/^(\(.*\)$|@)/.test(folder));
   const address = `/${folders.join("/")}`;
   const app = inApp[1].replace(/\/$/, "").split("/").pop();
@@ -101,10 +102,10 @@ export function lightTrace(map, steps, pages) {
   }
 }
 
-// "create" from "Runs goals.create on Convex", "POST" from "Sends POST /api/items".
+// "create" from "Runs goals.create on Convex" or "Runs create on the server", "POST" from "Sends POST /api/items".
 const called = (title) =>
   title
-    .match(/^Runs \S+\.(\w+) on|^Sends (\w+)/)
+    .match(/^Runs (?:\S+\.)?(\w+) on|^Sends (\w+)/)
     ?.slice(1)
     .find(Boolean) || "";
 

@@ -47,6 +47,7 @@ export function openRipple(ts, code, facts, known) {
   function ripple(file, line) {
     asked = { file, line };
     [effects, followed, queue, complete] = [new Map(), new Set(), [], true];
+    isArrived = false;
     const { names, node, starts } = onLine();
     const from = { because: null, distance: 1, confidence: "proven" };
     for (const start of starts) follow({ ...start, isArrived: comesFromServer(start.name) }, from);
@@ -231,7 +232,8 @@ export function openRipple(ts, code, facts, known) {
     if (ts.isBindingElement(parent) && parent.initializer !== used) return;
     if (isOverwritten(node)) return;
     const last = item.calls.at(-1);
-    const calls = last && !ts.findAncestor(used, (n) => n === last.fn) ? [] : item.calls;
+    const isKnown = last && ts.findAncestor(used, (n) => n === last.fn || (ts.isFunctionLike(n) && madeBy(last, n)));
+    const calls = isKnown ? item.calls : [];
     isArrived = item.isArrived;
     const next = climb(node, path, calls);
     if (next.isNothing && !why) return;
@@ -730,18 +732,39 @@ export function openRipple(ts, code, facts, known) {
     // From the server to a form and back takes someone pressing save, so that is as far as this goes.
     if (requested.length && isArrived) return { text: "is sent with this request" };
 
+    // Zod: `schema.safeParse(value)` gives { data }, or why the value is not allowed.
+    if (/^safeParse(Async)?$/.test(name) && i === 0 && path.length) {
+      const value = ["data", ...path];
+      const holder = ts.findAncestor(call.parent, (n) => !isWrapper(n));
+      if (!ts.isVariableDeclaration(holder)) return { path: value };
+      const names = [value, ["success"], ["error"]].flatMap((p) => bind(holder.name, p));
+      return { text: "is checked", follow: names };
+    }
+    if (known.actionHook(call)) return onActionHook(call, i, path);
+    // `client.action(async () => ...)` of next-safe-action gives { data } with what the function gives.
+    if (isSafeClient(call)) return { path: path[0] === "()" ? ["()", "data", ...path.slice(1)] : path };
+
     // Given to one of our own functions.
     const fns = calledFunctions(call, calls);
+    const request = fns.find((f) => f.action && known.isInBrowser(call))?.action;
+    const sending = request && `is sent to ${request.shown || "a function"} on the server`;
+    if (request && isArrived) return { text: sending };
     if (fns.length) {
-      const into = fns.flatMap(({ fn, sure }) => {
-        const parameter = fn.parameters[i] || (fn.parameters.at(-1)?.dotDotDotToken && fn.parameters.at(-1));
-        const inside = enter(calls, call, fn);
+      const into = fns.flatMap(({ fn, sure, action, captured, skips = 0 }) => {
+        const isSafe = action && known.isSafeAction(action);
+        const at = i + skips;
+        const parameter = fn.parameters[at] || (fn.parameters.at(-1)?.dotDotDotToken && fn.parameters.at(-1));
+        const inside = enter(calls, call, fn, {
+          captured,
+          isRequest: Boolean(request),
+          isShifted: isSafe || skips > 0,
+        });
         if (!parameter || !inside) return [];
-        const value = parameter.dotDotDotToken ? ["[]", ...path] : path;
+        const value = parameter.dotDotDotToken ? ["[]", ...path] : isSafe ? ["parsedInput", ...path] : path;
         return bind(parameter.name, value).map((next) => ({ ...next, calls: inside, unsure: !sure }));
       });
       if (path.length && !into.length && !requested.length) return { isNothing: true };
-      return { text: `is passed to ${name || "a function"}`, follow: [...into, ...requested] };
+      return { text: sending || `is passed to ${name || "a function"}`, follow: [...into, ...requested] };
     }
     if (requested.length || /(^|\.)fetch$/.test(call.expression.getText()))
       return { text: "is sent with this request", follow: requested };
@@ -785,6 +808,50 @@ export function openRipple(ts, code, facts, known) {
       return i === 0 ? { path } : { isNothing: true };
     }
     return { path: [], text: path.length ? `is given to ${name || "a call"}` : null };
+  }
+
+  // What a server action gives comes back through the hook it was handed to.
+  function onActionHook(call, i, path) {
+    const isState = known.actionHook(call) === "state";
+    const pattern = ts.isVariableDeclaration(call.parent) ? call.parent.name : null;
+    const back = (...paths) => {
+      if (!pattern) return { path: paths[0] };
+      return paths.flatMap((p) => bind(pattern, p)).map((next) => ({ ...next, calls: [], isArrived: true }));
+    };
+    if (isState && i === 1) return { path: ["#0", ...path] };
+    if (i > 0) return { text: "is used when the answer comes back" };
+    if (path[0] === "!" || !path.length) {
+      const runs = isState
+        ? [["#1", ...path]]
+        : [
+            ["execute", ...path],
+            ["executeAsync", ...path],
+          ];
+      const follow = back(...runs);
+      return Array.isArray(follow) ? { text: "is prepared here", follow } : follow;
+    }
+    const given = take(path, "()");
+    if (!given) return { isNothing: true };
+    const follow = isState ? back(["#0", ...given]) : back(["result", ...given], ["executeAsync", "()", ...given]);
+    if (!Array.isArray(follow)) return follow;
+    const options = !isState && call.arguments[1];
+    for (const p of options && ts.isObjectLiteralExpression(options) ? options.properties : []) {
+      const what = p.name && label(p.name);
+      const fn = ts.isMethodDeclaration(p) ? p : ts.isPropertyAssignment(p) ? known.target(p.initializer).fn : null;
+      const value = what === "onSuccess" ? given : what === "onSettled" ? ["result", ...given] : null;
+      if (!fn?.parameters[0] || !value) continue;
+      follow.push(...bind(fn.parameters[0].name, value).map((next) => ({ ...next, calls: [], isArrived: true })));
+    }
+    return { text: "comes back from the server here", follow };
+  }
+
+  // Whether *call* is the `client.action(...)` that makes a server action with next-safe-action.
+  function isSafeClient(call) {
+    return (
+      ts.isPropertyAccessExpression(call.expression) &&
+      /^(action|stateAction)$/.test(label(call.expression.name)) &&
+      known.isServerFile(call)
+    );
   }
 
   function onReference(name, path) {
@@ -865,15 +932,36 @@ export function openRipple(ts, code, facts, known) {
   // ---- Going into and out of functions ----
 
   // The calls being followed after entering *fn* at *call*, or null when that would go round in circles.
-  function enter(calls, call, fn) {
+  function enter(calls, call, fn, more = {}) {
     if (calls.length >= MAX_CALLS || calls.some((c) => c.call === call || c.fn === fn)) return null;
-    return [...calls, { call, fn }];
+    return [...calls, { call, fn, ...more }];
+  }
+
+  // The call to *fn* that made the function *entered*: `useAction(save)` for the `execute` it gives back. What `useAction`
+  // itself gives then goes to that call only, not to everyone who uses the hook.
+  function madeBy(entered, fn) {
+    for (const [parameter, value] of entered.captured || []) if (parameter.parent === fn) return value.parent;
+    return null;
+  }
+
+  // Parameter -> the code that gives it, for the functions entered so far.
+  function givenIn(calls) {
+    const given = new Map();
+    for (const { call, fn, captured, isShifted } of calls) {
+      for (const [parameter, value] of captured || []) given.set(parameter, value);
+      if (!isShifted)
+        fn.parameters.forEach((parameter, i) => call.arguments?.[i] && given.set(parameter, call.arguments[i]));
+    }
+    return given;
   }
 
   // Our functions that *call* runs. A function handed down as a prop or argument is looked up where it was given.
   function calledFunctions(call, calls) {
-    const found = known.target(call.expression, ts.isNewExpression(call));
-    if (found.fn) return [{ fn: found.fn, sure: found.sure }];
+    const given = givenIn(calls);
+    const either = ts.isNewExpression(call) ? [] : known.targets(call.expression, given).filter((t) => t.fn);
+    if (either.length) return either;
+    const found = known.target(call.expression, ts.isNewExpression(call), given);
+    if (found.fn) return [found];
     if (!found.passed) return [];
     const callee = ts.skipOuterExpressions(call.expression);
     const last = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
@@ -908,11 +996,26 @@ export function openRipple(ts, code, facts, known) {
     const last = calls.at(-1);
     if (last?.fn === fn) {
       const before = calls.slice(0, -1);
+      const isSafe = ts.isCallExpression(fn.parent) && isSafeClient(fn.parent) && path[0] !== "!";
+      const isBack = last.isRequest || isSent(last.call);
       return {
         text: `is returned by ${name ? label(name) : "this function"}`,
-        follow: [{ call: last.call, path, calls: before, ...(isSent(last.call) && { isArrived: true }) }],
+        follow: [
+          {
+            call: last.call,
+            path: isSafe ? ["data", ...path] : path,
+            calls: before,
+            ...(isBack && { isArrived: true }),
+          },
+        ],
       };
     }
+    const made = last && madeBy(last, fn);
+    if (made)
+      return {
+        text: `is returned by ${name ? label(name) : "this function"}`,
+        follow: [{ call: made, path, calls: calls.slice(0, -1), isArrived: isArrived || Boolean(last.isRequest) }],
+      };
     const value = path[0] === "!" ? path : ["()", ...path];
     if (name) {
       // What a component shows is not used by the code around it, unless its own code changed.
@@ -927,7 +1030,9 @@ export function openRipple(ts, code, facts, known) {
   }
 
   function isSent(call) {
-    return known.links(call) || known.refIn(call.arguments) || known.target(call.expression).convex;
+    if (known.links(call) || known.refIn(call.arguments)) return true;
+    const { convex, action } = known.target(call.expression);
+    return Boolean(convex || (action && known.isInBrowser(call)));
   }
 
   function comesFromServer(name) {

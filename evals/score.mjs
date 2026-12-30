@@ -2,7 +2,8 @@
 //
 //   node evals/score.mjs <folder of the repo> [--quiet]
 //
-// The folder's name picks the answer keys: <name>.links.txt, <name>.db.txt, <name>.uses.txt and the cases for <name> in by_hand.json.
+// The folder's name picks the answer keys: <name>.links.txt, <name>.db.txt, <name>.actions.txt, <name>.uses.txt
+// and the cases for <name> in by_hand.json.
 // A place counts as found when the tool names the same file within 2 lines. "Extra" places are ones the hand-written
 // answer does not have: some are true but were left out by hand, so they are printed to be read, not called wrong.
 
@@ -37,6 +38,11 @@ compare(
   "db",
   facts.database.map((x) => `${at(x.site)} ${x.op} ${x.table}`),
 );
+if (answers("actions").length)
+  compare(
+    "actions",
+    engine.serverCalls().map((x) => `${at(x.site)} ${x.action.name} ${x.action.file}`),
+  );
 const broken = answers("links")
   .filter((row) => row.endsWith(" GAP"))
   .map((row) => row.slice(0, -4));

@@ -53,6 +53,12 @@ export function openEngine(ts, files, libs, packages = {}) {
     read: (file, line) => (isSchema(file) ? readSchema(file, line) : projectWith(file)?.read(file, line) || []),
     // What can set off a trace: what people do on screen, pages opening, and server code nothing on screen reaches.
     actions: () => mergedActions(projects.flatMap((project) => project.trace.actions())),
+    // Every place in the browser's code that runs a server action.
+    serverCalls: () =>
+      unique(
+        projects.map((project) => project.trace.serverCalls()),
+        (x) => [x.action.file, x.action.name],
+      ),
     // Each source file with the pages that show it.
     pages: () => mergedPages(projects.flatMap((project) => project.trace.pages())),
     facts: () => ({

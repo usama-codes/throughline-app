@@ -3,6 +3,7 @@
 // *facts* holds the network links, database steps and gaps found by links.mjs and database.mjs.
 
 import { basename, dirname, full } from "./paths.mjs";
+import { openServerActions } from "./server-actions.mjs";
 
 const MAX_STEPS = 200;
 const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[jt]sx?$/;
@@ -17,10 +18,15 @@ const RUNS_IT =
   /^(forEach|map|flatMap|filter|find|findIndex|some|every|reduce|sort|then|catch|finally|startTransition|flushSync|Promise|from|useMemo|\$?transaction)$/;
 const HANDLER = /^(on[A-Z]|action$|formAction$)/;
 const AFTER_SHOWN = /^(useEffect|useLayoutEffect)$/;
+// Library hooks that take a server action, and what they give back that runs it.
+const ACTION_STATE = /^(useActionState|useFormState)$/; // [state, run]
+const SAFE_ACTION = /^use(Action|OptimisticAction|StateAction)$/; // next-safe-action: { execute, executeAsync }
+const RUNS_ACTION = /^execute(Async)?$/;
 
 export function openTrace(ts, sys, code, facts) {
   const { program, checker, label, functionName, siteOf, isOurs, callAt } = code;
   const convexRefs = code.convexRefs();
+  const serverActions = openServerActions(ts, code);
 
   const links = new Map(); // call -> the requests it sends
   for (const link of facts.links) {
@@ -37,17 +43,28 @@ export function openTrace(ts, sys, code, facts) {
   const running = new Set(); // functions being followed right now, to stop loops
   const known = new Map(); // function -> its steps, when they do not depend on what was passed in
   let loops = 0;
-  let passed = new Map(); // parameter -> the function given for it
+  let passed = new Map(); // parameter -> the function given for it, or the code that gives it
   let asked = new Set(); // parameters whose function was needed to follow the current function
+  // What `target` learned on the way to its answer.
   let sure = true;
+  let action = null; // the server action it is
+  let captured = new Map(); // parameter -> what was given for it, where one of our functions made the function
+  let skips = 0; // how many of its first parameters are already filled in, as after `save.bind(null, id)`
+  let choices = null; // for `a ? b : c`: which to take, and the condition once one is met
 
   return {
     trace: (file, line) => traceFrom(startAt(file, line)),
     actions,
+    serverCalls,
     pages: () => [...pagesShowing()].map(([source, pages]) => [siteOf(source).file, pages]),
     // What ripple.mjs needs to know about calls, so that both follow the same connections.
     known: {
-      target,
+      target: (n, isNew, given) => withGiven(given, () => target(n, isNew)),
+      targets: (n, given) => withGiven(given, () => targets(n)),
+      isSafeAction: (action) => Boolean(safeAction(action)),
+      isInBrowser: (n) => serverActions.isInBrowser(n.getSourceFile()),
+      isServerFile: (n) => serverActions.marked(n.getSourceFile()) === "server",
+      actionHook,
       refIn,
       exported,
       stored: storedAt,
@@ -58,12 +75,12 @@ export function openTrace(ts, sys, code, facts) {
 
   // ---- The answer ----
 
-  function traceFrom(fn) {
-    if (!fn) return { steps: [], left_out: 0, complete: true };
-    const { steps, leftOut } = follow(fn);
-    const start = step("start", `${nameOf(fn)} runs`, siteOf(nameNode(fn) || fn), { children: steps });
+  function traceFrom(begin) {
+    if (!begin) return { steps: [], left_out: 0, complete: true };
+    const { steps, leftOut } = begun(begin);
+    const start = step("start", `${nameOf(begin)} runs`, siteOf(nameNode(begin) || begin), { children: steps });
     const flat = [];
-    (function flatten({ children, weak, ...rest }, depth) {
+    (function flatten({ children, weak, action, ...rest }, depth) {
       if (flat.length < MAX_STEPS) flat.push({ depth, ...rest });
       if (flat.length < MAX_STEPS || children.length) for (const child of children) flatten(child, depth + 1);
     })(start, 0);
@@ -72,6 +89,23 @@ export function openTrace(ts, sys, code, facts) {
 
   function step(kind, title, site, more = {}) {
     return { kind, title, site, to: null, confidence: "proven", reason: "", when: [], children: [], ...more };
+  }
+
+  // A trace starts at a function, or at an attribute such as `action={save}` that names a server action.
+  function begun(begin) {
+    if (!ts.isJsxAttribute(begin)) return follow(begin);
+    const steps = targets(begin.initializer.expression).flatMap((t) => {
+      if (t.action) return [serverStep(t.action, begin, t.when)];
+      return t.fn ? [into(t.fn, `${nameOf(t.fn)} runs`, begin, t.when, t.captured, t.sure)] : [];
+    });
+    return { steps, leftOut: 0 };
+  }
+
+  // Whether what an attribute runs depends on more than one function's own code.
+  function isOwnStart(attribute) {
+    return targets(attribute.initializer.expression).some(
+      (t) => t.action || (t.fn && t.captured.size && follow(t.fn, t.captured).usesGiven),
+    );
   }
 
   // The steps inside one function. Calls that never reach the network or the database are only counted.
@@ -99,7 +133,7 @@ export function openTrace(ts, sys, code, facts) {
     running.delete(fn);
     passed = outer;
     const isOwn = (parameter) => Boolean(ts.findAncestor(parameter, (n) => n === fn));
-    const outside = [...asked].filter((parameter) => !isOwn(parameter));
+    const outside = [...asked].filter((parameter) => !isOwn(parameter) && !given.has(parameter));
     const usesGiven = asked.size > outside.length;
     asked = new Set([...askedBefore, ...outside]);
     const result = { steps: found, leftOut, usesGiven };
@@ -175,13 +209,16 @@ export function openTrace(ts, sys, code, facts) {
     const at = siteOf(name || n);
     const known = { sent: links.get(n), stored: storedAt(n, text), ref: refIn(args) };
     const isFact = known.sent || known.stored || known.ref;
-    const callee = isFact ? {} : target(n.expression, ts.isNewExpression(n));
+    const either = isFact || ts.isNewExpression(n) ? [] : targets(n.expression);
+    const callee = isFact ? {} : either[0] || target(n.expression, true);
+    const isRequest = either.some((t) => t.action) && serverActions.isInBrowser(n.getSourceFile());
 
     // A function written in the call, or named in it, runs here unless one of our own functions decides when.
     for (const arg of args) {
       walk(arg, when, add);
-      if (callee.fn || KEEPS_FUNCTION.test(text) || known.sent) continue;
-      const given = ts.isFunctionLike(arg) ? arg : ts.isIdentifier(arg) ? target(arg).fn : null;
+      if (callee.fn || isRequest || KEEPS_FUNCTION.test(text) || known.sent) continue;
+      const named = ts.isIdentifier(arg) ? target(arg) : {};
+      const given = ts.isFunctionLike(arg) ? arg : named.fn;
       if (!given || running.has(given)) continue;
       const moment = RUNS_LATER.test(text)
         ? [...when, "later"]
@@ -194,7 +231,10 @@ export function openTrace(ts, sys, code, facts) {
         running.add(given);
         walk(given.body, moment, found);
         running.delete(given);
-      } else found(into(given, `${label(arg)} runs`, arg, moment));
+      } else if (named.action && serverActions.isInBrowser(n.getSourceFile())) {
+        // `useActionState(save)` only prepares the call.
+        if (certain) found(serverStep(named.action, arg, moment));
+      } else found(into(given, `${label(arg)} runs`, arg, moment, named.captured));
     }
 
     if (known.sent) {
@@ -233,14 +273,19 @@ export function openTrace(ts, sys, code, facts) {
       return add(convexStep(known.ref, at, /^run(After|At)$/.test(text) ? [...when, "later, on a schedule"] : when));
     }
     if (callee.convex) return add(convexStep(callee.convex, at, when));
+    if (isRequest) {
+      for (const t of either) if (t.action) add(serverStep(t.action, name || n, [...when, ...t.when]));
+      return;
+    }
     if (callee.fn) {
       let written = n.expression;
       while (ts.isParenthesizedExpression(written)) written = written.expression;
       if (written === callee.fn) return walk(written.body, when, add);
-      const given = new Map();
+      const given = new Map(callee.captured);
       callee.fn.parameters.forEach((parameter, i) => {
-        const fn = args[i] && target(args[i]).fn;
-        if (fn) given.set(parameter, fn);
+        const { fn, action, captured } = args[i] ? target(args[i]) : {};
+        if (fn) given.set(parameter, action ? args[i] : fn);
+        if (fn) for (const [inner, value] of captured) given.set(inner, value);
       });
       return add(into(callee.fn, `${text || nameOf(callee.fn)} runs`, name || n, when, given, callee.sure));
     }
@@ -260,6 +305,73 @@ export function openTrace(ts, sys, code, facts) {
 
   function inside(fn, given) {
     return fn ? { to: siteOf(fn), children: follow(fn, given).steps } : {};
+  }
+
+  // A call from the browser to a function marked "use server".
+  function serverStep(action, at, when) {
+    const site = siteOf(at);
+    if (action.fn) return step("network", "Runs this function on the server", site, { ...inside(action.fn), when });
+    const handler = routeHandler(action.file, action.name);
+    if (!handler.to)
+      return step("gap", `Runs ${action.shown} on the server, but its code was not found`, site, { when });
+    const first = safeAction(action)?.flatMap((fn) => follow(fn).steps.filter((s) => !s.weak)) || [];
+    const children = [...first, ...handler.children];
+    return step("network", `Runs ${action.shown} on the server`, site, { to: handler.to, children, when, action });
+  }
+
+  // For `client.use(checkUser).action(async () => ...)` of next-safe-action: what runs before the action itself, first
+  // to last. Null for any other action.
+  function safeAction({ file, name }) {
+    const call = file && wrapping(file, name);
+    if (!call || !ts.isPropertyAccessExpression(call.expression)) return null;
+    if (!/^(action|stateAction)$/.test(label(call.expression.name))) return null;
+    const before = [];
+    let n = call.expression.expression;
+    for (let hops = 0; n && hops < 30; hops++) {
+      n = ts.skipOuterExpressions(n);
+      if (ts.isIdentifier(n)) {
+        const d = symbolOf(n)?.valueDeclaration;
+        n = d && ts.isVariableDeclaration(d) ? d.initializer : null;
+      } else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+        const { fn } = label(n.expression.name) === "use" ? target(n.arguments[0]) : {};
+        if (fn) before.unshift(fn);
+        n = n.expression.expression;
+      } else n = null;
+    }
+    return before;
+  }
+
+  // Every place in the browser's code that runs a server action. Where one of our own hooks makes the call, that is the
+  // line that runs what the hook gave back.
+  function serverCalls() {
+    const direct = new Map(); // place -> { site, action }
+    const indirect = [];
+    const note = (found, at, { file, name }) => found.push({ site: siteOf(at), action: { file, name } });
+    for (const source of ourFiles()) {
+      (function look(n) {
+        const isEvent = ts.isJsxAttribute(n) && HANDLER.test(n.name.getText()) && n.initializer?.expression;
+        const isCall = ts.isCallExpression(n) && serverActions.isInBrowser(source);
+        for (const t of isEvent ? targets(n.initializer.expression) : isCall ? targets(n.expression) : []) {
+          const found = [];
+          if (t.action?.file) note(found, isEvent ? n : calledName(n) || n, t.action);
+          for (const f of found) direct.set(`${place(f.site)} ${f.action.file} ${f.action.name}`, f);
+          if (t.action || !t.fn || !t.captured.size) continue;
+          (function dig(steps) {
+            for (const s of steps) {
+              if (s.action) indirect.push({ inner: s, site: siteOf(isEvent ? n : calledName(n) || n) });
+              dig(s.children);
+            }
+          })(follow(t.fn, t.captured).steps);
+        }
+        ts.forEachChild(n, look);
+      })(source);
+    }
+    for (const { inner, site } of indirect) {
+      const { file, name } = inner.action;
+      if (!direct.has(`${place(inner.site)} ${file} ${name}`))
+        direct.set(`${place(site)} ${file} ${name}`, { site, action: { file, name } });
+    }
+    return [...direct.values()];
   }
 
   function convexStep(ref, at, when) {
@@ -288,9 +400,38 @@ export function openTrace(ts, sys, code, facts) {
 
   // ---- What a name stands for ----
 
-  // {fn} for one of our functions, {convex} for a Convex function, {passed} for a parameter nobody filled in.
+  // {fn} for one of our functions, {convex} for a Convex function, {passed} for a parameter nobody filled in. A function
+  // also comes with the server {action} it is, and what it {captured}.
   function target(n, isNew = false) {
-    sure = true;
+    const outer = [sure, action, captured, skips];
+    [sure, action, captured, skips] = [true, null, new Map(), 0];
+    const found = named(n, isNew);
+    const more = { action: found.fn ? action : null, captured, skips };
+    [sure, action, captured, skips] = outer;
+    return { ...found, ...more };
+  }
+
+  // The same for `isNew ? create : update`: one answer for each, with the condition.
+  function targets(n) {
+    choices = { take: 0, condition: null };
+    const first = target(n);
+    const { condition } = choices;
+    choices = condition && { take: 1, condition: null };
+    const found = condition ? [first, target(n)] : [first];
+    choices = null;
+    return found.map((t, i) => ({ ...t, when: condition ? [i ? `not: ${condition}` : condition] : [] }));
+  }
+
+  function withGiven(given, ask) {
+    if (!given?.size) return ask();
+    const outer = passed;
+    passed = new Map([...passed, ...given]);
+    const found = ask();
+    passed = outer;
+    return found;
+  }
+
+  function named(n, isNew) {
     const value = valueOf(n);
     if (!value) return {};
     if (value.passed) return value;
@@ -318,8 +459,13 @@ export function openTrace(ts, sys, code, facts) {
     ) {
       n = n.expression;
     }
+    if (ts.isFunctionLike(n) && serverActions.isInline(n)) action ??= { fn: n };
     if (ts.isFunctionLike(n) || ts.isObjectLiteralExpression(n) || ts.isArrayLiteralExpression(n) || ts.isClassLike(n))
       return n;
+    if (ts.isConditionalExpression(n) && choices) {
+      choices.condition = brief(n.condition);
+      return next(choices.take ? n.whenFalse : n.whenTrue);
+    }
     if (ts.isIdentifier(n)) return declared(symbolOf(n), next, depth);
     if (ts.isPropertyAccessExpression(n)) {
       const owner = next(n.expression);
@@ -340,9 +486,20 @@ export function openTrace(ts, sys, code, facts) {
     if (text === "withOptimisticUpdate") return next(n.expression.expression);
     if (refIn(n.arguments)) return n;
     if (text === "useMemo") return next(returned(n.arguments[0]));
+    if (text === "bind" && ts.isPropertyAccessExpression(n.expression)) {
+      const bound = next(n.expression.expression);
+      if (action) {
+        skips += Math.max(0, n.arguments.length - 1);
+        return bound;
+      }
+    }
+    const before = action; // Calling an action gives its answer, not the action.
     const fn = next(n.expression);
-    if (fn && !fn.passed && ts.isFunctionLike(fn) && fn.body && isOurs(fn.getSourceFile().fileName))
+    action = before;
+    if (fn && !fn.passed && ts.isFunctionLike(fn) && fn.body && isOurs(fn.getSourceFile().fileName)) {
+      fn.parameters.forEach((parameter, i) => n.arguments[i] && captured.set(parameter, n.arguments[i]));
       return next(returned(fn));
+    }
     // An outside helper given a function, such as debounce(save) or handleSubmit(save), most likely hands back that function.
     const first = n.arguments[0];
     const given = first && (ts.isFunctionLike(first) ? first : ts.isIdentifier(first) && next(first));
@@ -357,7 +514,8 @@ export function openTrace(ts, sys, code, facts) {
     const declarations = symbol?.declarations || [];
     const d = declarations.find((x) => x.body) || symbol?.valueDeclaration || declarations[0];
     if (!d) return null;
-    if (ts.isFunctionLike(d)) return d.body ? d : null;
+    action ??= serverActions.of(d);
+    if (ts.isFunctionLike(d)) return d.body ? next(d) : null;
     if (ts.isClassLike(d)) return d;
     if (ts.isExportAssignment(d)) return next(d.expression);
     if (ts.isShorthandPropertyAssignment(d))
@@ -365,16 +523,52 @@ export function openTrace(ts, sys, code, facts) {
     if (ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) || ts.isPropertyDeclaration(d))
       return next(d.initializer);
     if (ts.isParameter(d)) {
-      asked.add(d);
-      return passed.get(d) || { passed: label(d.name) };
+      return givenFor(d, next) || { passed: label(d.name) };
     }
     if (ts.isBindingElement(d)) {
       const holder = d.parent.parent;
-      if (ts.isParameter(holder)) return { passed: label(d.name) };
+      if (ts.isParameter(holder)) {
+        const all = givenFor(holder, next);
+        const own = all && !all.passed && pick(all, d, next, depth);
+        return own || { passed: label(d.name) };
+      }
+      const prepared = ts.isVariableDeclaration(holder) && preparedAction(d, holder.initializer);
+      if (prepared) {
+        if (ts.isArrayBindingPattern(d.parent)) skips += 1; // React gives the last state first
+        return next(prepared);
+      }
       const from = ts.isBindingElement(holder) ? declaredBinding(holder, next, depth) : next(holder.initializer);
       return from && !from.passed ? pick(from, d, next, depth) : from;
     }
     return null;
+  }
+
+  function givenFor(parameter, next) {
+    if (captured.has(parameter)) return next(captured.get(parameter));
+    asked.add(parameter);
+    return passed.has(parameter) ? next(passed.get(parameter)) : null;
+  }
+
+  // The action in `const [state, run] = useActionState(save, ...)` or `const { execute } = useAction(save)`.
+  function preparedAction(element, made) {
+    const kind = made && ts.isCallExpression(made) && actionHook(made);
+    if (!kind) return null;
+    const isRun = ts.isArrayBindingPattern(element.parent)
+      ? kind === "state" && element.parent.elements.indexOf(element) === 1
+      : kind === "safe" && RUNS_ACTION.test(label(element.propertyName || element.name));
+    return isRun ? made.arguments[0] : null;
+  }
+
+  // Whether *call* is React's `useActionState` ("state") or `useAction` of next-safe-action ("safe").
+  function actionHook(call) {
+    const name = calledName(call);
+    const kind =
+      name &&
+      call.arguments.length &&
+      (ACTION_STATE.test(label(name)) ? "state" : SAFE_ACTION.test(label(name)) && "safe");
+    if (!kind || refIn(call.arguments)) return null;
+    const own = symbolOf(name)?.declarations?.find((d) => !ts.isImportSpecifier(d));
+    return own && isOurs(own.getSourceFile().fileName) ? null : kind;
   }
 
   function declaredBinding(element, next, depth) {
@@ -485,6 +679,7 @@ export function openTrace(ts, sys, code, facts) {
     const lineOf = (position) => source.getLineAndCharacterOfPosition(position).line + 1;
     let begins = null;
     let around = null;
+    let attribute = null;
     let statement = null;
     (function look(n) {
       if (lineOf(n.getStart(source)) > line || lineOf(n.end) < line) return;
@@ -495,11 +690,20 @@ export function openTrace(ts, sys, code, facts) {
           begins = n;
         around = n;
       }
+      if (isEvent(n) && lineOf(n.getStart(source)) === line && isOwnStart(n)) attribute ??= n;
       ts.forEachChild(n, look);
     })(source);
     return (
-      begins || around || (statement && convexHandler(statement.declarationList.declarations[0].initializer)) || null
+      begins ||
+      attribute ||
+      around ||
+      (statement && convexHandler(statement.declarationList.declarations[0].initializer)) ||
+      null
     );
+  }
+
+  function isEvent(n) {
+    return ts.isJsxAttribute(n) && HANDLER.test(n.name.getText()) && Boolean(n.initializer?.expression);
   }
 
   // What people do on screen, pages opening, and server code that nothing on screen reaches.
@@ -508,7 +712,7 @@ export function openTrace(ts, sys, code, facts) {
     const pages = pagesShowing();
     const add = (fn, about, shownIn) => {
       if (!fn || found.has(fn)) return;
-      const reaches = [...reachedFrom(follow(fn).steps)];
+      const reaches = [...reachedFrom(begun(fn).steps)];
       const more = {
         reaches: reaches.slice(0, 12),
         tables: tablesIn(reaches),
@@ -519,15 +723,17 @@ export function openTrace(ts, sys, code, facts) {
     };
     for (const source of ourFiles()) {
       (function look(n) {
-        if (ts.isJsxAttribute(n) && HANDLER.test(n.name.getText()) && n.initializer?.expression) {
-          const { fn } = target(n.initializer.expression);
+        if (isEvent(n)) {
+          const begin = isOwnStart(n) ? n : target(n.initializer.expression).fn;
           const about = {
             name: "",
             label: labelOf(n.parent.parent),
             trigger: n.name.getText(),
             component: componentOf(n),
           };
-          if (fn) add(fn, { ...about, name: nameOf(fn) }, source);
+          const actions = begin === n ? targets(n.initializer.expression).map((t) => t.action?.shown) : [];
+          const name = actions.filter(Boolean).join(" or ");
+          if (begin) add(begin, { ...about, name: name || nameOf(begin) }, source);
         }
         ts.forEachChild(n, look);
       })(source);
@@ -552,7 +758,7 @@ export function openTrace(ts, sys, code, facts) {
       add(value && ts.isFunctionLike(value) ? value : null, about, source);
     }
     const seen = new Set();
-    for (const fn of found.keys()) reachedFrom(follow(fn).steps, seen);
+    for (const begin of found.keys()) reachedFrom(begun(begin).steps, seen);
     for (const source of ourFiles()) {
       const file = siteOf(source).file;
       const inConvex = isConvexFile(file);
@@ -570,6 +776,10 @@ export function openTrace(ts, sys, code, facts) {
               .replace(/^app\//, "")}`;
         add(fn, { name, label: "", trigger: "server", component: "" });
       }
+    }
+    for (const { file, name } of serverActions.all()) {
+      const fn = exported(file, name);
+      if (fn && !seen.has(place(siteOf(fn)))) add(fn, { name, label: "", trigger: "server", component: "" });
     }
     return [...found.values()];
   }
@@ -590,7 +800,7 @@ export function openTrace(ts, sys, code, facts) {
           for (const t of tablesIn([s.title])) known.set(t.name, known.get(t.name) || t.changes);
         look(s.children, next);
       }
-    })(follow(fn).steps, runsOnServer(start) ? start : "");
+    })(begun(fn).steps, runsOnServer(start) ? start : "");
     return [...servers].map(([file, tables]) => ({
       file,
       tables: [...tables].map(([name, changes]) => ({ name, changes })),
@@ -602,7 +812,8 @@ export function openTrace(ts, sys, code, facts) {
   }
 
   function runsOnServer(file) {
-    return ROUTE.test(file) || isConvexFile(file) || /^\s*["']use server["']/.test(sys.readFile(full(file)));
+    const source = program.getSourceFile(full(file));
+    return ROUTE.test(file) || isConvexFile(file) || Boolean(source && serverActions.marked(source) === "server");
   }
 
   // Each source file -> the pages and layouts that import it, directly or through other files.
@@ -615,11 +826,7 @@ export function openTrace(ts, sys, code, facts) {
       for (const source of seen) {
         // a Set also visits what is added while looping
         shown.set(source, [...(shown.get(source) || []), page]);
-        for (const n of source.statements) {
-          if (!n.moduleSpecifier || n.isTypeOnly || n.importClause?.isTypeOnly) continue;
-          const from = checker.getSymbolAtLocation(n.moduleSpecifier)?.declarations?.[0]?.getSourceFile();
-          if (from && isOurs(from.fileName) && !PAGE.test(siteOf(from).file)) seen.add(from);
-        }
+        for (const from of serverActions.importsOf(source)) if (!PAGE.test(siteOf(from).file)) seen.add(from);
       }
     }
     return shown;
@@ -766,6 +973,7 @@ export function openTrace(ts, sys, code, facts) {
 
   // The name a person would use: the variable, also when the function is wrapped, as in `useCallback(...)`.
   function nameNode(fn) {
+    if (ts.isJsxAttribute(fn)) return null;
     const own = functionName(fn);
     if (own) return own;
     let n = fn.parent;
@@ -785,7 +993,7 @@ export function openTrace(ts, sys, code, facts) {
   function nameOf(fn) {
     const name = nameNode(fn);
     if (name) return label(name);
-    const attribute = ts.findAncestor(fn, ts.isJsxAttribute);
+    const attribute = ts.findAncestor(fn, ts.isJsxAttribute); // the attribute itself, when a trace starts there
     if (attribute) return `${attribute.name.getText()} on ${attribute.parent.parent.tagName.getText()}`;
     return "This function";
   }
