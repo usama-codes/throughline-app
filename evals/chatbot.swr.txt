@@ -1,0 +1,15 @@
+# Written by hand before SWR support: every request a useSWR hook sends ("loads") and every mutate() that sends one
+# again ("again"). Hooks without a fetcher only keep state, and mutate() with { revalidate: false } sends nothing.
+loads components/chat/artifact.tsx:96 GET app/(chat)/api/document/route.ts
+loads components/chat/document-preview.tsx:50 GET app/(chat)/api/document/route.ts
+loads components/chat/multimodal-input.tsx:647 GET app/(chat)/api/models/route.ts
+loads components/chat/multimodal-input.tsx:794 GET app/(chat)/api/models/route.ts
+loads components/chat/sidebar-history.tsx:112 GET app/(chat)/api/history/route.ts
+loads hooks/use-active-chat.tsx:85 GET app/(chat)/api/messages/route.ts
+loads hooks/use-active-chat.tsx:249 GET app/(chat)/api/vote/route.ts
+again components/chat/artifact.tsx:145 GET app/(chat)/api/document/route.ts
+again components/chat/data-stream-handler.tsx:27 GET app/(chat)/api/history/route.ts
+again components/chat/sidebar-history.tsx:140 GET app/(chat)/api/history/route.ts
+again components/chat/version-footer.tsx:58 GET app/(chat)/api/document/route.ts
+again hooks/use-active-chat.tsx:133 GET app/(chat)/api/history/route.ts
+again hooks/use-chat-visibility.ts:46 GET app/(chat)/api/history/route.ts

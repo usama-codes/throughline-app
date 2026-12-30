@@ -2,7 +2,8 @@
 //
 //   node evals/score.mjs <folder of the repo> [--quiet]
 //
-// The folder's name picks the answer keys: <name>.links.txt, <name>.db.txt, <name>.actions.txt, <name>.uses.txt
+// The folder's name picks the answer keys: <name>.links.txt, <name>.db.txt, <name>.actions.txt, <name>.swr.txt,
+// <name>.uses.txt
 // and the cases for <name> in by_hand.json.
 // A place counts as found when the tool names the same file within 2 lines. "Extra" places are ones the hand-written
 // answer does not have: some are true but were left out by hand, so they are printed to be read, not called wrong.
@@ -43,6 +44,11 @@ if (answers("actions").length)
     "actions",
     engine.serverCalls().map((x) => `${at(x.site)} ${x.action.name} ${x.action.file}`),
   );
+if (answers("swr").length)
+  compare("swr", [
+    ...facts.links.filter((x) => x.by === "swr").map((x) => `loads ${at(x.site)} ${x.handler.name} ${x.handler.file}`),
+    ...(facts.reloads || []).map((x) => `again ${at(x.site)} ${x.handler.name} ${x.handler.file}`),
+  ]);
 const broken = answers("links")
   .filter((row) => row.endsWith(" GAP"))
   .map((row) => row.slice(0, -4));
@@ -52,9 +58,12 @@ if (broken.length)
   );
 
 const cases = JSON.parse(readFileSync(here + "by_hand.json", "utf8"));
-byHand("traces", (file, line) => engine.trace(file, line).steps, "start", "steps");
+const trace = (file, line) => engine.trace(file, line).steps;
+byHand("traces", trace, "start", "steps", (c) => c.about !== "swr");
+byHand("swr traces", trace, "start", "steps", (c) => c.about === "swr");
 const ripple = (file, line) => engine.ripple(file, line).effects;
-byHand("ripples", ripple, "line", "affects", (c) => !c.fresh);
+byHand("ripples", ripple, "line", "affects", (c) => !c.fresh && c.about !== "swr");
+byHand("swr ripples", ripple, "line", "affects", (c) => c.about === "swr");
 // Written before Ripple was rewritten. While it was, only their totals were looked at, never which places it got wrong.
 byHand("fresh ripples", ripple, "line", "affects", (c) => c.fresh);
 

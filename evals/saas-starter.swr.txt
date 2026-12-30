@@ -1,0 +1,8 @@
+# Written by hand before SWR support: every request a useSWR hook sends ("loads") and every mutate() that sends one
+# again ("again").
+loads app/(dashboard)/layout.tsx:23 GET app/api/user/route.ts
+loads app/(dashboard)/dashboard/general/page.tsx:65 GET app/api/user/route.ts
+loads app/(dashboard)/dashboard/page.tsx:41 GET app/api/team/route.ts
+loads app/(dashboard)/dashboard/page.tsx:97 GET app/api/team/route.ts
+loads app/(dashboard)/dashboard/page.tsx:191 GET app/api/user/route.ts
+again app/(dashboard)/layout.tsx:28 GET app/api/user/route.ts
