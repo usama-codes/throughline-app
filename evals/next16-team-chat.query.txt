@@ -1,0 +1,19 @@
+# Written by hand before React Query support. "loads": a query hook and the route it asks. "sends": a mutation hook and
+# the route it calls. "again": a line that makes loaded queries load again. The line is the one of the hook that says
+# what to load; when it is an own hook that is given the address or the function, the line that gives it.
+# The mutation hooks run server actions, not routes. use-channel-read.ts:11 and thread-panel.tsx:78 send nothing.
+loads features/channel/hooks/use-channel-unread.ts:14 GET app/api/channels/unread/route.ts
+loads features/channel/components/command-palette.tsx:240 GET app/api/channels/route.ts
+loads features/channel/components/command-palette.tsx:240 GET app/api/messages/search/route.ts
+loads features/message/components/mention-combobox.tsx:170 GET app/api/users/route.ts
+loads features/message/components/message-list.tsx:23 GET app/api/channels/[channelId]/messages/route.ts
+loads features/message/components/thread-panel.tsx:75 GET app/api/channels/[channelId]/messages/route.ts
+loads features/message/components/thread-panel.tsx:76 GET app/api/messages/[messageId]/replies/route.ts
+loads features/user/hooks/use-valid-mentions.ts:8 GET app/api/users/route.ts
+loads features/workspace/components/activity-sync.tsx:13 GET app/api/activity/unread/route.ts
+loads features/workspace/hooks/use-activity-indicator.ts:9 GET app/api/activity/unread/route.ts
+loads features/workspace/components/unread-favicon.tsx:70 GET app/api/channels/unread/route.ts
+loads features/workspace/components/unread-favicon.tsx:71 GET app/api/activity/unread/route.ts
+again features/workspace/components/activity-sync.tsx:22 GET app/api/channels/[channelId]/messages/route.ts
+again features/workspace/components/activity-sync.tsx:22 GET app/api/messages/[messageId]/replies/route.ts
+again features/workspace/hooks/use-mark-activity-read.ts:47 GET app/api/activity/unread/route.ts

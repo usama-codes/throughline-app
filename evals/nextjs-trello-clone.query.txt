@@ -1,0 +1,9 @@
+# Written by hand before React Query support. "loads": a query hook and the route it asks. "sends": a mutation hook and
+# the route it calls. "again": a line that makes loaded queries load again. The line is the one of the hook that says
+# what to load; when it is an own hook that is given the address or the function, the line that gives it.
+loads components/modals/card-modal/index.tsx:21 GET app/api/cards/[cardId]/route.ts
+loads components/modals/card-modal/index.tsx:26 GET app/api/cards/[cardId]/logs/route.ts
+again components/modals/card-modal/header.tsx:27 GET app/api/cards/[cardId]/route.ts
+again components/modals/card-modal/header.tsx:31 GET app/api/cards/[cardId]/logs/route.ts
+again components/modals/card-modal/description.tsx:55 GET app/api/cards/[cardId]/route.ts
+again components/modals/card-modal/description.tsx:58 GET app/api/cards/[cardId]/logs/route.ts

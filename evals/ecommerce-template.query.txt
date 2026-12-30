@@ -1,0 +1,28 @@
+# Written by hand before React Query support. "loads": a query hook and the route it asks. "sends": a mutation hook and
+# the route it calls. "again": a line that makes loaded queries load again. The line is the one of the hook that says
+# what to load; when it is an own hook that is given the address or the function, the line that gives it.
+# The hooks of useAuthMutation.ts call a library, not a route.
+loads src/hooks/cart/queries/useCart.ts:11 GET src/app/api/user/cart/route.ts
+loads src/hooks/cart/queries/useCartDetails.ts:11 GET src/app/api/user/cart/route.ts
+loads src/hooks/wishlist/queries/useWishlist.ts:11 GET src/app/api/user/wishlist/route.ts
+loads src/hooks/wishlist/queries/useWishlistDetails.ts:11 GET src/app/api/user/wishlist/route.ts
+sends src/hooks/cart/mutations/useCartMutation.ts:14 POST src/app/api/user/cart/route.ts
+sends src/hooks/cart/mutations/useCartMutation.ts:156 PATCH src/app/api/user/cart/route.ts
+sends src/hooks/cart/mutations/useCartMutation.ts:274 DELETE src/app/api/user/cart/route.ts
+sends src/hooks/wishlist/mutations/useWishlistMutation.ts:14 POST src/app/api/user/wishlist/route.ts
+sends src/hooks/wishlist/mutations/useWishlistMutation.ts:108 DELETE src/app/api/user/wishlist/route.ts
+sends src/hooks/product/mutations/useProductMutation.ts:15 POST src/app/api/admin/products/route.ts
+sends src/hooks/product/mutations/useProductMutation.ts:22 PUT src/app/api/admin/products/route.ts
+sends src/components/admin/ArchiveProductButton.tsx:30 DELETE src/app/api/admin/products/route.ts
+sends src/components/bag/CheckoutButton.tsx:24 POST src/app/api/stripe/payment/route.ts
+sends src/components/layout/navbar/EditProfile.tsx:42 POST src/app/api/auth/update-user/route.ts
+again src/hooks/cart/mutations/useCartMutation.ts:116 GET src/app/api/user/cart/route.ts
+again src/hooks/cart/mutations/useCartMutation.ts:134 GET src/app/api/user/cart/route.ts
+again src/hooks/wishlist/mutations/useWishlistMutation.ts:78 GET src/app/api/user/wishlist/route.ts
+again src/hooks/wishlist/mutations/useWishlistMutation.ts:191 GET src/app/api/user/wishlist/route.ts
+again src/hooks/product/mutations/useProductMutation.ts:29 GET src/app/api/user/cart/route.ts
+again src/hooks/product/mutations/useProductMutation.ts:32 GET src/app/api/user/wishlist/route.ts
+again src/components/admin/ArchiveProductButton.tsx:41 GET src/app/api/user/cart/route.ts
+again src/components/admin/ArchiveProductButton.tsx:44 GET src/app/api/user/wishlist/route.ts
+again src/components/checkout/FulfilledCheckoutSync.tsx:22 GET src/app/api/user/cart/route.ts
+again src/components/checkout/FulfilledCheckoutSync.tsx:25 GET src/app/api/user/cart/route.ts
