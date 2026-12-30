@@ -5,6 +5,9 @@
 Open a repo and Throughline draws its screens, server code and data tables. Then ask what happens when someone clicks a
 button, or what a change to one line could affect. Every answer links to real lines of code.
 
+**[Try the live demo](https://throughline-gray.vercel.app)**, with nothing to install: pick one of the example repos or paste a
+link. Or [open one directly](https://throughline-gray.vercel.app/?repo=usama-codes/lost-and-found-app&run=1).
+
 ![A question answered from the code, with the lines behind it](docs/images/ask.png)
 
 ## What it does
@@ -40,6 +43,9 @@ To ask in plain English, get a [Gemini key](https://aistudio.google.com/apikey) 
 
 **Your code:** it is read in your browser. A plain-English question sends names from the repo, and then the code needed
 to answer, to Google. On a free key Google may use that to improve its products, so use a paid key for private work.
+
+**Limits of the live demo:** it runs on free plans. Each visitor can send 30 AI requests in ten minutes, and a question
+about a whole repo uses two. Everyone shares one daily allowance; when it runs out, everything except the AI still works.
 
 ## How it works
 

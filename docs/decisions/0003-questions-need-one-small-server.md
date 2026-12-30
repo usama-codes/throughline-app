@@ -33,6 +33,11 @@ The check proves that the line is real, not that the statement about it is true.
   each visitor.
 - Nothing is stored here, and Gemini is asked not to store it either.
 
+- On the public site, a Vercel firewall rule allows each visitor (by IP address) 30 `POST`s to `/api/ask` in ten minutes.
+  It counts them before our code runs.
+
+To deploy: `npx vercel deploy --prod`. The project needs `GEMINI_API_KEY`; there is no build step.
+
 ## Carried over from the first version
 
 The prompts, the model (`gemini-3.5-flash-lite`) and the checks were built and measured in
