@@ -101,6 +101,7 @@ npm test
 - For Prisma, raw SQL is not read, and tables reached only through `include` or a nested write are not listed.
 - Only `fetch` and Convex calls are followed across the network, not axios, tRPC or server actions.
 - In a monorepo, a package is followed to its source, but not to files that are only made by a build.
+- Large repos are slow: Dub (2,320 files) takes about a minute and a half to open by name, and 1 GB of memory.
 - A function handed to a component as a prop is not followed from inside that component. Trace says so.
 - Ripple lists more than a person would: many of the extra places are true but minor.
 - Questions about a whole repo read at most six files, so an answer spread over many can be incomplete.

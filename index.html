@@ -792,7 +792,7 @@ const COLORS=['#4d9fff','#a78bfa','#22d3ee','#00ff9d','#ff9f43','#ec4899','#ff5f
 const LAYER_COLORS={ui:'#4d9fff',components:'#22d3ee',services:'#a78bfa',utils:'#00ff9d',data:'#ff9f43',config:'#ec4899',test:'#f59e0b',modules:'#a78bfa',forms:'#22d3ee',classes:'#ff9f43',note:'#c084fc'};
 const IGNORE=new Set(['node_modules','.git','vendor','dist','build','out','coverage','.next','.nuxt','.cache','.parcel-cache','.turbo','.vercel','.local','.artifacts','.playwright-cli','playwright-report','test-results','.claude','.codex','.idea','.vscode','.pnpm-store','.yarn','tmp','temp','target','bin','obj','__pycache__','.venv','venv','env','.env','.tox','.mypy_cache','.pytest_cache','.ruff_cache','__pypackages__','.eggs','__macosx']);
 const DEFAULT_EXCLUDE_CHIPS=['.git','node_modules','dist','build','coverage','.next','.turbo','.local','.venv','venv','.tox'];
-const ANALYSIS_LIMITS={repoSoft:300,repoMax:750,localSoft:500};
+const ANALYSIS_LIMITS={repoSoft:300,repoMax:750,publicRepoMax:4000,localSoft:500};
 
 // ---------------------------------------------------------------------------
 // Shared Helpers
@@ -13486,7 +13486,7 @@ function App(){
         }).then(function(files){
             if(!files)return;// Cancelled
             if(!files.length)throw new Error(currentExcludePatterns.length?'No code files found after applying exclude patterns':'No code files found');
-            var SOFT_LIMIT=ANALYSIS_LIMITS.repoSoft,HARD_LIMIT=ANALYSIS_LIMITS.repoMax;
+            var SOFT_LIMIT=ANALYSIS_LIMITS.repoSoft,HARD_LIMIT=GitHub.token?ANALYSIS_LIMITS.repoMax:ANALYSIS_LIMITS.publicRepoMax;
             function beginRepoAnalysis(){
                 if(files.length>HARD_LIMIT){
                     showNotification('Found '+files.length+' files. Using a '+HARD_LIMIT+'-file API sample. Use Open ZIP for full analysis.','warning');
@@ -13577,9 +13577,8 @@ function App(){
                     title:'Analyze a large repository?',
                     message:
                         'This repository has '+files.length+' files.\n\n'+
-                        'Analyzing larger repositories can take longer and may hit GitHub API rate limits.\n\n'+
-                        'The folder picker is faster when the API is rate-limited. You can also download a ZIP and use Open ZIP.\n\n'+
-                        'Tip: add a token or GitHub App for higher limits.',
+                        'Reading and analyzing them can take a minute or more, and needs about 1 GB of memory for 2,000 files.\n\n'+
+                        'Opening a folder or a ZIP you already have is faster.',
                     confirmLabel:'Analyze repository'
                 }).then(function(proceed){
                     if(!proceed){
@@ -13594,12 +13593,12 @@ function App(){
                 return requestConfirm({
                     tone:'warning',
                     icon:'archive',
-                    title:'Analyze a GitHub API sample?',
+                    title:'Analyze only a part of this repository?',
                     message:
                         'This GitHub repository has '+files.length+' analyzable files.\n\n'+
                         'The folder picker is faster when the API is rate-limited. Download the ZIP yourself, then use Open ZIP to read it in-page.\n\n'+
                         'The browser cannot fetch GitHub zipballs directly because GitHub redirects those downloads to a CORS-restricted host.\n\n'+
-                        'Continue now with a '+HARD_LIMIT+'-file API sample?',
+                        'Continue now with only '+HARD_LIMIT+' files? Paths that go through the other files will have gaps.',
                     confirmLabel:'Analyze sample'
                 }).then(function(proceed){
                     if(!proceed){
