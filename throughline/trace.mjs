@@ -38,6 +38,7 @@ export function openTrace(ts, sys, code, facts) {
   const known = new Map(); // function -> its steps, when they do not depend on what was passed in
   let loops = 0;
   let passed = new Map(); // parameter -> the function given for it
+  let asked = new Set(); // parameters whose function was needed to follow the current function
   let sure = true;
 
   return {
@@ -75,25 +76,34 @@ export function openTrace(ts, sys, code, facts) {
 
   // The steps inside one function. Calls that never reach the network or the database are only counted.
   function follow(fn, given = new Map()) {
-    // What a function does can depend on the functions it is given, so those answers are not shared between calls.
-    if (!given.size && known.has(fn)) return known.get(fn);
+    const before = known.get(fn);
+    // What a function does can depend on the functions it is given, so then the answer is not shared between calls.
+    if (before && !(given.size && before.usesGiven)) return before;
     if (running.has(fn) || !fn.body) {
       loops += running.has(fn) ? 1 : 0;
       return { steps: [], leftOut: 0 };
     }
-    const [before, outer] = [loops, passed];
+    const [loopsBefore, outer, askedBefore] = [loops, passed, asked];
     passed = new Map([...passed, ...given]);
+    asked = new Set();
     running.add(fn);
     const found = [];
     let leftOut = 0;
     walk(fn.body, [], (s) => {
+      // `handleSubmit(save)(event)` is two calls, but `save` runs once.
+      const isSame = (t) => t.title === s.title && place(t.site) === place(s.site) && t.to?.line === s.to?.line;
+      if (/^(call|gap)$/.test(s.kind) && found.some(isSame)) return;
       if (s.kind !== "call" || s.children.some((c) => !c.weak)) found.push(s);
       else leftOut += 1;
     });
     running.delete(fn);
     passed = outer;
-    const result = { steps: found, leftOut };
-    if (!passed.size && !given.size && loops === before) known.set(fn, result);
+    const isOwn = (parameter) => Boolean(ts.findAncestor(parameter, (n) => n === fn));
+    const outside = [...asked].filter((parameter) => !isOwn(parameter));
+    const usesGiven = asked.size > outside.length;
+    asked = new Set([...askedBefore, ...outside]);
+    const result = { steps: found, leftOut, usesGiven };
+    if (!outside.length && !(given.size && usesGiven) && loops === loopsBefore) known.set(fn, result);
     return result;
   }
 
@@ -189,10 +199,10 @@ export function openTrace(ts, sys, code, facts) {
 
     if (known.sent) {
       for (const link of known.sent) {
-        const handler = exported(link.handler.file, link.handler.name);
+        const handler = routeHandler(link.handler.file, link.handler.name);
         add(
           step("network", `Sends ${link.request}`, at, {
-            ...inside(handler),
+            ...handler,
             when,
             confidence: link.confidence,
             reason: link.reason,
@@ -354,7 +364,10 @@ export function openTrace(ts, sys, code, facts) {
       return declared(unalias(checker.getShorthandAssignmentValueSymbol(d)), next, depth);
     if (ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) || ts.isPropertyDeclaration(d))
       return next(d.initializer);
-    if (ts.isParameter(d)) return passed.get(d) || { passed: label(d.name) };
+    if (ts.isParameter(d)) {
+      asked.add(d);
+      return passed.get(d) || { passed: label(d.name) };
+    }
     if (ts.isBindingElement(d)) {
       const holder = d.parent.parent;
       if (ts.isParameter(holder)) return { passed: label(d.name) };
@@ -413,7 +426,7 @@ export function openTrace(ts, sys, code, facts) {
   // The value given to <X.Provider value={...}> or <X value={...}>.
   function provided(context) {
     const wanted = context && symbolOf(context);
-    if (!wanted) return null;
+    if (!wanted?.declarations) return null;
     for (const source of ourFiles()) {
       if (!source.text.includes(label(wanted.declarations[0].name || context))) continue;
       let found = null;
@@ -546,7 +559,7 @@ export function openTrace(ts, sys, code, facts) {
       if (!inConvex && !ROUTE.test(file)) continue;
       for (const symbol of checker.getExportsOfModule(checker.getSymbolAtLocation(source) || source.symbol)) {
         const value = exportedValue(file, symbol.name);
-        const fn = inConvex ? convexHandler(value) : HTTP_METHOD.test(symbol.name) && value;
+        const fn = inConvex ? convexHandler(value) : HTTP_METHOD.test(symbol.name) && exported(file, symbol.name);
         if (!fn || !ts.isFunctionLike(fn) || seen.has(place(siteOf(fn)))) continue;
         const module = basename(file).replace(/\.[jt]sx?$/, "");
         const name = inConvex
@@ -689,9 +702,53 @@ export function openTrace(ts, sys, code, facts) {
     return d;
   }
 
+  // The function a route file exports, also when it is wrapped: `export const POST = withUser(async (req) => ...)`.
   function exported(file, name) {
     const value = exportedValue(file, name);
+    const call = value && ts.isCallExpression(value) ? value : wrapping(file, name);
+    if (call) return call.arguments.map((arg) => target(arg).fn).find(Boolean) || null;
     return value && ts.isFunctionLike(value) && value.body ? value : null;
+  }
+
+  // The call in `export const POST = withUser(...)`, also through `export const PUT = POST`.
+  function wrapping(file, name) {
+    const source = program.getSourceFile(full(file)) || program.getSourceFile(full(file + "x"));
+    const module = source && checker.getSymbolAtLocation(source);
+    let symbol = unalias(module && checker.getExportsOfModule(module).find((s) => s.name === name));
+    for (let hops = 0; symbol && hops < 5; hops++) {
+      const d = symbol.valueDeclaration;
+      const value = d && ts.isVariableDeclaration(d) && d.initializer && ts.skipOuterExpressions(d.initializer);
+      if (!value) return null;
+      if (ts.isCallExpression(value)) return value;
+      symbol = ts.isIdentifier(value) ? symbolOf(value) : null;
+    }
+    return null;
+  }
+
+  // The steps of a request that reaches this route. A wrapper such as `withUser` runs first and calls the route's own
+  // function when it is ready, so its steps are read with that function filled in.
+  function routeHandler(file, name) {
+    const own = exported(file, name);
+    const call = wrapping(file, name);
+    if (!own || !call) return inside(own);
+    const first = valueOf(call);
+    const isWrapped = first && !first.passed && ts.isFunctionLike(first) && first.body && first !== own;
+    if (isWrapped && isOurs(first.getSourceFile().fileName)) {
+      const { steps } = follow(first, givenTo(call));
+      const isOwn = (s) => (s.to && place(s.to) === place(siteOf(own))) || s.children.some(isOwn);
+      if (steps.some(isOwn)) return { to: siteOf(own), children: steps };
+    }
+    return inside(own);
+  }
+
+  // Parameter -> function, for a wrapper and the wrappers it uses itself.
+  function givenTo(call, given = new Map(), depth = 0) {
+    const { fn } = depth < 5 && call && ts.isCallExpression(call) ? target(call.expression) : {};
+    fn?.parameters.forEach((parameter, i) => {
+      const value = call.arguments[i] && target(call.arguments[i]).fn;
+      if (value) given.set(parameter, value);
+    });
+    return fn ? givenTo(returned(fn), given, depth + 1) : given;
   }
 
   // The function inside `mutation({ handler })` or `mutation(async (ctx) => ...)`.

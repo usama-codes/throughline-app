@@ -561,3 +561,57 @@ export const second = () => tools.run(() => fetch("/api/items", { method: "POST"
   titles(2);
   assert.equal(titles(3).at(-1), "Sends POST /api/items");
 });
+
+const WRAPPED = `import { withUser } from "../../../with-user";
+declare const Response: any;
+export const POST = withUser(async (user: string) => {
+  await fetch("/api/log", { method: "POST" });
+  return Response.json({ user });
+});
+export const PUT = POST;
+`;
+const wrapped = (withUser) =>
+  new Repo()
+    .file("with-user.ts", withUser)
+    .file("app/api/items/route.ts", WRAPPED)
+    .file("app/api/log/route.ts", "export async function POST() {}\n")
+    .file("app/api/user/route.ts", "export async function GET() {}\n")
+    .file("a.ts", `export const save = () => fetch("/api/items", { method: "PUT" });\n`);
+
+test("A wrapped route runs its wrapper first, then its own code", () => {
+  const repo = wrapped(`export const withUser = (handler: any) => async (request: any) => {
+  const user = await fetch("/api/user");
+  return handler(user);
+};
+`);
+  assert.deepEqual(repo.steps("a.ts", "const save"), [
+    [0, "save runs"],
+    [1, "Sends PUT /api/items"],
+    [2, "Sends GET /api/user"],
+    [2, "handler runs"],
+    [3, "Sends POST /api/log"],
+  ]);
+});
+
+test("A route wrapped by a library still shows its own code", () => {
+  const repo = wrapped(`import { wrap } from "somewhere";\nexport const withUser: any = wrap;\n`);
+  assert.deepEqual(repo.steps("a.ts", "const save").slice(1), [
+    [1, "Sends PUT /api/items"],
+    [2, "Sends POST /api/log"],
+  ]);
+});
+
+test("A function handed to a helper that calls it later runs once", () => {
+  const repo = new Repo().file("app/api/log/route.ts", "export async function POST() {}\n").file(
+    "a.ts",
+    `declare const handleSubmit: any;
+const send = () => fetch("/api/log", { method: "POST" });
+export const submit = (event: any) => handleSubmit(send)(event);
+`,
+  );
+  assert.deepEqual(repo.steps("a.ts", "const submit"), [
+    [0, "submit runs"],
+    [1, "send runs"],
+    [2, "Sends POST /api/log"],
+  ]);
+});
