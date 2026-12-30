@@ -1,0 +1,19 @@
+# Every place in the browser code of code-with-antonio/nextjs-trello-clone at 761f45d that runs a server action: where it runs, the action, its file.
+# From a text search, read through by hand. Written before server actions were supported.
+app/(platform)/(dashboard)/board/[boardId]/_components/board-options.tsx:28 deleteBoard actions/delete-board/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/board-title-form.tsx:51 updateBoard actions/update-board/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/card-form.tsx:67 createCard actions/create-card/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/list-container.tsx:80 updateListOrder actions/update-list-order/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/list-container.tsx:120 updateCardOrder actions/update-card-order/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/list-container.tsx:145 updateCardOrder actions/update-card-order/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/list-form.tsx:61 createList actions/create-list/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/list-header.tsx:61 updateList actions/update-list/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:56 deleteList actions/delete-list/index.ts
+app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:63 copyList actions/copy-list/index.ts
+app/(platform)/(dashboard)/organization/[organizationId]/billing/_components/subscription-button.tsx:30 stripeRedirect actions/stripe-redirect/index.ts
+components/form/form-popover.tsx:56 createBoard actions/create-board/index.ts
+components/modals/card-modal/actions.tsx:54 copyCard actions/copy-card/index.ts
+components/modals/card-modal/actions.tsx:63 deleteCard actions/delete-card/index.ts
+components/modals/card-modal/description.tsx:73 updateCard actions/update-card/index.ts
+components/modals/card-modal/header.tsx:59 updateCard actions/update-card/index.ts
+components/modals/pro-modal.tsx:25 stripeRedirect actions/stripe-redirect/index.ts
