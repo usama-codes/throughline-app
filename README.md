@@ -72,6 +72,9 @@ Answer keys were written from the source first, then compared with what the tool
 | `fetch` to its Next.js route | lost-and-found-app, taxonomy | 42 of 42, none invented |
 | Code to its database table | raqam-ai (Convex), lost-and-found-app (Mongoose) | 258 of 258, none invented |
 | Code to its database table, Prisma | taxonomy, umami | 227 of 227, none invented |
+| Monorepo: Trace, steps found | 8 requests in two repos | 25 of 28, none extra |
+| Monorepo: Ripple, places found | 6 lines in the same two repos | 39 of 39, and 19 extra |
+| Monorepo: calls to functions shared between packages | 26 functions in Dub | 90 of 90 |
 | Trace: steps found | 10 requests in two repos | 54 of 55, and 2 extra |
 | Ripple: places found, first 10 lines | the same two repos | 68 of 72, and 254 extra |
 | Ripple: places found, 7 lines written before it was rebuilt | the same two repos | 111 of 113, and 90 extra |
@@ -83,8 +86,8 @@ Answer keys were written from the source first, then compared with what the tool
 
 **Read these with care.** The keys were written by an AI assistant that helped build this, at the owner's request, and
 no outsider has checked them. The network, Convex and Mongoose scores are from after their first mistakes were fixed; the
-Prisma one is from its first run. Trace and Ripple have tests for Prisma but no scored answers yet. Expect less on a new
-repo. Method: [evals/by-hand.md](evals/by-hand.md).
+Prisma one is from its first run; the monorepo ones are from after the mistakes they showed were fixed. Trace and Ripple
+have tests for Prisma but no scored answers yet. Expect less on a new repo. Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
 node evals/score.mjs path/to/raqam-ai                                      # everything without AI
@@ -97,7 +100,8 @@ npm test
 - TypeScript with the Next.js App Router, Convex, Mongoose or Prisma. Other databases are not recognised yet.
 - For Prisma, raw SQL is not read, and tables reached only through `include` or a nested write are not listed.
 - Only `fetch` and Convex calls are followed across the network, not axios, tRPC or server actions.
-- In a monorepo, imports from one package to another are not followed.
+- In a monorepo, a package is followed to its source, but not to files that are only made by a build.
+- A function handed to a component as a prop is not followed from inside that component. Trace says so.
 - Ripple lists more than a person would: many of the extra places are true but minor.
 - Questions about a whole repo read at most six files, so an answer spread over many can be incomplete.
 

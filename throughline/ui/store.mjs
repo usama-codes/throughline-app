@@ -2,6 +2,7 @@
 
 import { askCode, askRepo, isReady } from "../ai/ask.mjs";
 import { drawMap, lightAnswer, lightNode, lightRipple, lightTrace, actionsAt } from "./map.mjs";
+import { extendedSettings } from "../packages.mjs";
 import { recall, remember } from "./saved.mjs";
 
 const NEEDED = /\.[cm]?[jt]sx?$|\.prisma$|(^|\/)(tsconfig[^/]*|jsconfig|package)\.json$/;
@@ -66,8 +67,10 @@ function startWorker() {
 
 // *analyzed*: the files Codeflow has just read, as [{ path, content }].
 export function load(analyzed) {
-  const files = analyzed.filter((file) => NEEDED.test(file.path) && typeof file.content === "string");
-  return open(Object.fromEntries(files.map((file) => [file.path, file.content])));
+  const all = new Map(analyzed.filter((f) => typeof f.content === "string").map((f) => [f.path, f.content]));
+  const paths = [...all.keys()];
+  const files = [...paths.filter((path) => NEEDED.test(path)), ...extendedSettings(paths, (path) => all.get(path))];
+  return open(Object.fromEntries(files.map((path) => [path, all.get(path)])));
 }
 
 async function open(files) {

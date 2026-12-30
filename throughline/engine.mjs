@@ -5,6 +5,7 @@
 import { findDatabaseSteps } from "./database.mjs";
 import { findRoutes, linkFetches } from "./links.mjs";
 import { memorySystem } from "./memory-system.mjs";
+import { readPackages } from "./packages.mjs";
 import { full } from "./paths.mjs";
 import { readPrisma } from "./prisma.mjs";
 import { projectsOf } from "./projects.mjs";
@@ -18,20 +19,28 @@ import { openTrace } from "./trace.mjs";
 export function openEngine(ts, files, libs, packages = {}) {
   const prisma = readPrisma(files);
   const own = Object.fromEntries(Object.entries(files).filter(([file]) => !prisma.hidden.has(file)));
-  const sys = memorySystem(ts, { ...packages, ...own, ...prisma.types }, libs);
+  const { folderOf, texts, dependsOn } = readPackages(own);
+  const sys = memorySystem(ts, { ...packages, ...own, ...texts, ...prisma.types }, libs, folderOf);
   const isIn = (set) => (path) => set.has(path);
   sys.isOurs = isIn(new Set(Object.keys(own).map(full)));
   sys.isMade = isIn(new Set(Object.keys(prisma.types).map(full))); // types written by prisma.mjs
   const routes = findRoutes(ts, own);
-  const projects = projectsOf(ts, sys, Object.keys(own)).map((project) => {
-    const code = openRepo(ts, sys, project);
+  const projects = [];
+  for (const project of usersFirst(projectsOf(ts, sys, Object.keys(own)), dependsOn)) {
+    // What an app imports from a package is already open with the app, where it can be followed to the screen.
+    const isOpen = (file) =>
+      projects.some((other) => dependsOn(other.folder, project.folder) && other.code.program.getSourceFile(file));
+    const files = project.files.filter((file) => !isOpen(file));
+    if (!files.length) continue;
+    const code = openRepo(ts, sys, { ...project, files });
     const facts = gatherFacts(ts, code, routes, prisma.models);
     const trace = openTrace(ts, sys, code, facts);
     const ripple = openRipple(ts, code, facts, trace.known);
     const read = openReading(ts, code, { trace: trace.trace, ripple: ripple.ripple });
-    return { files: new Set(project.files), facts, trace, ripple, read };
-  });
-  const projectWith = (file) => projects.find((project) => project.files.has(full(file)));
+    projects.push({ folder: project.folder, files: new Set(files), code, facts, trace, ripple, read });
+  }
+  const allWith = (file) => projects.filter((project) => project.code.program.getSourceFile(full(file)));
+  const projectWith = (file) => projects.find((project) => project.files.has(full(file))) || allWith(file)[0];
   return {
     // The ordered steps that running the function at this place leads to.
     trace: (file, line) => projectWith(file)?.trace.trace(file, line) || { steps: [], left_out: 0, complete: true },
@@ -39,25 +48,38 @@ export function openEngine(ts, files, libs, packages = {}) {
     ripple: (file, line) =>
       isSchema(file)
         ? rippleOfSchema(file, line)
-        : projectWith(file)?.ripple.ripple(file, line) || { targets: [], effects: [], complete: true },
+        : merged(allWith(file).map(({ ripple }) => ripple.ripple(file, line))),
     // The code to read for a question about this line, or about the whole file when *line* is null.
     read: (file, line) => (isSchema(file) ? readSchema(file, line) : projectWith(file)?.read(file, line) || []),
     // What can set off a trace: what people do on screen, pages opening, and server code nothing on screen reaches.
-    actions: () => unique(projects.flatMap((project) => project.trace.actions())),
+    actions: () => mergedActions(projects.flatMap((project) => project.trace.actions())),
     // Each source file with the pages that show it.
-    pages: () => Object.fromEntries(projects.flatMap((project) => project.trace.pages())),
+    pages: () => mergedPages(projects.flatMap((project) => project.trace.pages())),
     facts: () => ({
-      links: projects.flatMap((project) => project.facts.links),
-      database: projects.flatMap((project) => project.facts.database),
-      gaps: projects.flatMap((project) => project.facts.gaps),
+      links: unique(
+        projects.map((project) => project.facts.links),
+        (x) => [x.handler.file, x.handler.name],
+      ),
+      database: unique(
+        projects.map((project) => project.facts.database),
+        (x) => [x.op, x.table],
+      ),
+      gaps: unique(
+        projects.map((project) => project.facts.gaps),
+        (x) => [x.reason],
+      ),
     }),
   };
 
   // A schema is not TypeScript, so its line is looked up in the types written from it. Every project can use those.
   function rippleOfSchema(file, line) {
-    const answers = prisma
-      .placesOf(file, line)
-      .flatMap((place) => projects.map(({ ripple }) => ripple.ripple(place.file, place.line)));
+    const places = prisma.placesOf(file, line);
+    return merged(places.flatMap((place) => projects.map(({ ripple }) => ripple.ripple(place.file, place.line))));
+  }
+
+  // One answer from several projects, such as two apps that use the same package.
+  function merged(answers) {
+    if (answers.length === 1) return answers[0];
     const nearest = answers.flatMap((answer) => answer.effects).sort((a, b) => a.distance - b.distance);
     const effects = [...new Map(nearest.toReversed().map((e) => [`${e.site.file}:${e.site.line}`, e])).values()];
     effects.reverse();
@@ -109,6 +131,44 @@ function gatherFacts(ts, code, routes, prismaModels) {
   };
 }
 
-function unique(actions) {
-  return [...new Map(actions.map((action) => [`${action.site.file}:${action.site.line}`, action])).values()];
+// Apps come before the packages they use.
+function usersFirst(projects, dependsOn) {
+  const left = [...projects];
+  const sorted = [];
+  while (left.length) {
+    const next = left.findIndex((project) => !left.some((other) => dependsOn(other.folder, project.folder)));
+    sorted.push(...left.splice(Math.max(0, next), 1)); // packages that use each other keep their order
+  }
+  return sorted;
+}
+
+// The same fact is found once in each app that uses the code. A certain answer beats a likely one.
+function unique(perProject, about) {
+  const found = new Map(); // what a fact says -> the times one project says it, since a line can hold two of the same
+  for (const facts of perProject) {
+    const here = Map.groupBy(facts, ({ site, ...fact }) =>
+      JSON.stringify([site.file, site.line, site.column, ...about(fact)]),
+    );
+    for (const [key, same] of here)
+      if (!found.has(key) || found.get(key)[0].confidence === "likely") found.set(key, same);
+  }
+  return [...found.values()].flat();
+}
+
+function mergedActions(actions) {
+  const found = new Map();
+  for (const action of actions) {
+    const key = `${action.site.file}:${action.site.line}`;
+    const same = found.get(key);
+    // A page that shows it can be in any of the apps.
+    if (same) same.pages = [...new Set([...same.pages, ...action.pages])];
+    else found.set(key, { ...action });
+  }
+  return [...found.values()];
+}
+
+function mergedPages(entries) {
+  const found = {};
+  for (const [file, pages] of entries) found[file] = [...new Set([...(found[file] || []), ...pages])];
+  return found;
 }

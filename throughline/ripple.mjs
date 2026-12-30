@@ -772,6 +772,8 @@ export function openRipple(ts, code, facts, known) {
       if (name === "values") return { path: ["[]", ...path.slice(1)] };
       if (name === "entries") return { path: ["[]", "#1", ...path.slice(1)] };
       if (name === "assign") return { path };
+      // A new key or value: which field it ends up in is not known, so the whole object counts as changed.
+      if (name === "fromEntries" && isItem(path[0])) return { path: [] };
       return { isNothing: true };
     }
     if (ts.isNewExpression(call)) {

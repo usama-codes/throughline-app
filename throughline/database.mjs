@@ -91,7 +91,9 @@ export function findDatabaseSteps(ts, code, prismaModels = new Map()) {
     if (!prismaModels.size) return none;
     const known = [...prismaModels.values()];
     const names = members(checker.getNonNullableType(checker.getTypeAtLocation(receiver))).map((type) => {
-      const name = (type.aliasSymbol || type.symbol)?.name.match(/^(\w+)Delegate$/)?.[1];
+      // `Pick<PrismaClient["post"], "findMany">` is still about posts.
+      const whole = /^(Pick|Omit)$/.test(type.aliasSymbol?.name) ? type.aliasTypeArguments[0] : type;
+      const name = (whole.aliasSymbol || whole.symbol)?.name.match(/^(\w+)Delegate$/)?.[1];
       return known.includes(name) ? name : null;
     });
     if (names.length && names.every(Boolean)) {

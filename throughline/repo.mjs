@@ -1,12 +1,14 @@
 // The repo opened in TypeScript, and ways to find things in it. The code is only ever read, never run.
 
-import { LIB_FOLDER } from "./memory-system.mjs";
+import { LIB_FOLDER, NODE_NAMES } from "./memory-system.mjs";
 import { dirname, full, short } from "./paths.mjs";
 
-export function openRepo(ts, sys, { options, files }) {
+// *optionsOf*: the settings each file was written for, since a program can hold files of several packages.
+export function openRepo(ts, sys, { options, files, optionsOf }) {
+  const caches = new Map();
   const service = ts.createLanguageService({
     getCompilationSettings: () => options,
-    getScriptFileNames: () => files,
+    getScriptFileNames: () => [...files, NODE_NAMES],
     getScriptVersion: () => "1",
     getScriptSnapshot: (f) => (sys.fileExists(f) ? ts.ScriptSnapshot.fromString(sys.readFile(f)) : undefined),
     getCurrentDirectory: sys.getCurrentDirectory,
@@ -16,6 +18,9 @@ export function openRepo(ts, sys, { options, files }) {
     readDirectory: sys.readDirectory,
     directoryExists: sys.directoryExists,
     getDirectories: sys.getDirectories,
+    realpath: sys.realpath,
+    resolveModuleNameLiterals: (names, file, redirected, given, source) =>
+      names.map((name) => resolve(name, file, source)),
   });
   const program = service.getProgram();
   const checker = program.getTypeChecker();
@@ -34,6 +39,18 @@ export function openRepo(ts, sys, { options, files }) {
     convexRefs,
     ourSources,
   };
+
+  // `@/lib/utils` means something else in each package, so an import is looked up with the settings of its own file.
+  function resolve(name, file, source) {
+    const own = optionsOf(file) || options;
+    if (!caches.has(own))
+      caches.set(
+        own,
+        ts.createModuleResolutionCache(full(""), (path) => path, own),
+      );
+    const mode = ts.getModeForUsageLocation(source, name, own);
+    return ts.resolveModuleName(name.text, file, own, sys, caches.get(own), undefined, mode);
+  }
 
   // Sorted, because TypeScript lists the file asked about first, and answers should not depend on that.
   function ourSources() {
