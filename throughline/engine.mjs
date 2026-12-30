@@ -35,6 +35,8 @@ export function openEngine(ts, files, libs, packages = {}) {
       projectWith(file)?.ripple.ripple(file, line) || { targets: [], effects: [], complete: true },
     // What can set off a trace: what people do on screen, pages opening, and server code nothing on screen reaches.
     actions: () => unique(projects.flatMap((project) => project.trace.actions())),
+    // Each source file with the pages that show it.
+    pages: () => Object.fromEntries(projects.flatMap((project) => project.trace.pages())),
     facts: () => ({
       links: projects.flatMap((project) => project.facts.links),
       database: projects.flatMap((project) => project.facts.database),
@@ -44,7 +46,8 @@ export function openEngine(ts, files, libs, packages = {}) {
 }
 
 // Convex names a table in the type of each id, so without its types most database steps would be unknown.
-export const needsConvex = (files) => /"convex"\s*:/.test(files["package.json"] || "");
+export const needsConvex = (files) =>
+  Object.entries(files).some(([file, text]) => /(^|\/)package\.json$/.test(file) && /"convex"\s*:/.test(text));
 
 function gatherFacts(ts, code, routes) {
   const { links, gaps } = linkFetches(ts, code, routes);

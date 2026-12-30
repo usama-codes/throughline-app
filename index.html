@@ -29,6 +29,8 @@
     <script src="./vendor/jspdf/jspdf.umd.min.js"></script>
     <script src="./vendor/mermaid/mermaid.min.js"></script>
     <script src="./vendor/3d-force-graph/3d-force-graph.min.js" defer></script>
+    <link rel="stylesheet" href="./throughline/ui/style.css">
+    <script type="module" src="./throughline/ui/main.mjs"></script>
     <style>
 @font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:400;font-display:swap;src:url('./vendor/jetbrains-mono/jetbrains-mono-latin-400-normal.woff2') format('woff2')}
 @font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:500;font-display:swap;src:url('./vendor/jetbrains-mono/jetbrains-mono-latin-500-normal.woff2') format('woff2')}
@@ -3665,11 +3667,27 @@ var GitHub={
             return self.rateLimit;
         }).catch(function(){return self.rateLimit;});
     },
+    // Public files come from GitHub's file server, which has no hourly limit. The API allows 60 requests an hour.
+    rawFiles:new Map(),
+    getRawFile:function(o,r,p){
+        var key=o+'/'+r+'/'+p;
+        if(!this.rawFiles.has(key))this.rawFiles.set(key,fetch('https://raw.githubusercontent.com/'+[o,r,'HEAD'].concat(splitRepoPath(p)).map(encodeURIComponent).join('/')).then(function(res){return res.ok?res.text():null;}).catch(function(){return null;}));
+        return this.rawFiles.get(key);
+    },
+    // Ask for many files at once; getFile then finds them ready.
+    prefetch:function(o,r,files){
+        var self=this,next=0;
+        this.rawFiles.clear();
+        if(this.token)return;
+        function one(){if(next<files.length)self.getRawFile(o,r,files[next++].path).then(one);}
+        for(var i=0;i<16;i++)one();
+    },
     getFile:function(o,r,p){
+        if(!this.token)return this.getRawFile(o,r,p);
         return this.fetch(buildRepoApiUrl(o,r,['contents'].concat(splitRepoPath(p)))).then(function(d){return d.content?decodeBase64Utf8(d.content):null;}).catch(function(){return null;});
     },
     getCommits:function(o,r,path,limit){
-        if(this.rateLimit.remaining<20&&!this.token)return Promise.resolve([]);// Skip when rate limited
+        if(!this.token)return Promise.resolve([]);// One request for each file would use up the hourly limit
         return this.fetch(buildRepoApiUrl(o,r,['commits'],{per_page:limit||30,path:path||undefined})).catch(function(){return[];});
     },
     getBlame:function(o,r,path){
@@ -8437,6 +8455,8 @@ function createAnalysisWorkerSource(){
 }
 
 function runAnalysisData(options){
+    // Before the analyzer drops the source code.
+    if(typeof window!=='undefined'&&window.Throughline)window.Throughline.load(options.analyzed||[]);
     if(typeof Worker==='undefined'||typeof Blob==='undefined'||typeof URL==='undefined'){
         return buildAnalysisData(options);
     }
@@ -12588,7 +12608,7 @@ function App(){
     var _k=useState(new Set([''])),expandedPaths=_k[0],setExpandedPaths=_k[1];
     var _l=useState(new Set(['blast','fns'])),expandedCards=_l[0],setExpandedCards=_l[1];
     var _leftRail=useState('overview'),leftTab=_leftRail[0],setLeftTab=_leftRail[1];
-    var _m=useState('details'),rightTab=_m[0],setRightTab=_m[1];
+    var _m=useState(window.Throughline?'throughline':'details'),rightTab=_m[0],setRightTab=_m[1];
     var _m2=useState(null),drillDown=_m2[0],setDrillDown=_m2[1];// {type:'issue'|'pattern'|'security'|'suggestion'|'duplicate', data:...}
     var _n=useState(null),blastRadius=_n[0],setBlastRadius=_n[1];
     var _o=useState(null),ownership=_o[0],setOwnership=_o[1];
@@ -12603,7 +12623,7 @@ function App(){
     var _x=useState(null),folderFilter=_x[0],setFolderFilter=_x[1];
     var _y=useState(new Set()),expandedFns=_y[0],setExpandedFns=_y[1];
     var _z=useState(false),showUnused=_z[0],setShowUnused=_z[1];
-    var _aa=useState({spacing:200,linkDist:70,viewMode:'force',vizType:'graph',showLabels:true,curvedLinks:true}),graphConfig=_aa[0],setGraphConfig=_aa[1];
+    var _aa=useState({spacing:200,linkDist:70,viewMode:'force',vizType:window.Throughline?'throughline':'graph',showLabels:true,curvedLinks:true}),graphConfig=_aa[0],setGraphConfig=_aa[1];
     var _ab=useState(false),showGraphConfig=_ab[0],setShowGraphConfig=_ab[1];
     var _ac=useState(260),sidebarWidth=_ac[0],setSidebarWidth=_ac[1];
     var _ad=useState(360),rightPanelWidth=_ad[0],setRightPanelWidth=_ad[1];
@@ -13001,6 +13021,7 @@ function App(){
             repoInfo:source.repoInfo||repoInfo,
             localSourceKind:source.localSourceKind
         });
+        if(window.Throughline)window.Throughline.save(record.id);
         if(persistTimerRef.current)clearTimeout(persistTimerRef.current);
         persistTimerRef.current=setTimeout(function(){
             saveRecentAnalysis(record).then(function(ok){if(ok)refreshRecentList();});
@@ -13010,6 +13031,7 @@ function App(){
     function applyCachedAnalysis(record){
         if(!record||!record.data)return;
         setData(compactAnalysisForCache(record.data));
+        if(window.Throughline)window.Throughline.restore(record.id);
         setExpandedPaths(new Set(['']));
         setSelected(null);
         setBlastRadius(null);
@@ -13422,7 +13444,7 @@ function App(){
             return GitHub.getRateLimit();
         }).then(function(rl){
             var hasAuth=!!GitHub.token||authMethod==='github_app';
-            var estimatedRequests=50;// Conservative estimate for a small-medium repo
+            var estimatedRequests=3;// Without a token only the list of files comes from the API
 
             // Warn if rate limit is very low and no authentication
             if(!hasAuth&&rl.remaining<estimatedRequests){
@@ -13464,6 +13486,7 @@ function App(){
                 var max=Math.min(files.length,HARD_LIMIT);
                 var analyzed=[];
                 var allFns=[];
+                GitHub.prefetch(p.owner,p.repo,files.slice(0,max).filter(function(f){return !Parser.isOversized(f.size);}));
 
                 function processFile(i){
                     if(i>=max){finishAnalysis();return;}
@@ -14069,6 +14092,11 @@ function App(){
 
     var selectFile=useCallback(function(path){
         if(!data)return;
+        if(graphConfig.vizType==='throughline'&&window.Throughline.openSource(path)){
+            setRightTab('throughline');
+            if(isMobile)setMobilePanel(null);
+            return;
+        }
         var file=data.files.find(function(f){return f.path===path;});
         if(file){
             setSelected(file);
@@ -16725,7 +16753,7 @@ function App(){
         navigator.clipboard.writeText(shareUrl).then(function(){showNotification('Link copied to clipboard!');}).catch(function(){showNotification('Failed to copy link','error');});
     }
     function analyzePR(){if(!prUrl||!repoInfo)return;var m=prUrl.match(/\/pull\/(\d+)/);if(!m){showNotification('Invalid PR URL','error');return;}GitHub.getPR(repoInfo.owner,repoInfo.repo,m[1]).then(function(pr){if(pr)setPrData(pr);else showNotification('Could not load PR','error');});}
-    function resetAnalysis(){setData(null);setSelected(null);setBlastRadius(null);setOwnership(null);setRepoInfo(null);setRepoUrl('');setPrData(null);setFolderFilter(null);setLocalDirHandle(null);setLocalSourceKind(null);setArchitectureIncludeTests(false);setArchitectureIncludeBuildOutput(false);setCachedFromId(null);setActiveSymbol(null);setCliDirty([]);clearCliLiveDiffs();localFolderKeyRef.current=null;localFolderSelectionRef.current=null;localFilesRef.current=null;zipKeyRef.current=null;zipArchiveRef.current=null;zipFileRef.current=null;window.history.replaceState({},'',window.location.pathname);}
+    function resetAnalysis(){if(window.Throughline)window.Throughline.clear();setData(null);setSelected(null);setBlastRadius(null);setOwnership(null);setRepoInfo(null);setRepoUrl('');setPrData(null);setFolderFilter(null);setLocalDirHandle(null);setLocalSourceKind(null);setArchitectureIncludeTests(false);setArchitectureIncludeBuildOutput(false);setCachedFromId(null);setActiveSymbol(null);setCliDirty([]);clearCliLiveDiffs();localFolderKeyRef.current=null;localFolderSelectionRef.current=null;localFilesRef.current=null;zipKeyRef.current=null;zipArchiveRef.current=null;zipFileRef.current=null;window.history.replaceState({},'',window.location.pathname);}
     function filterByFolder(path){setFolderFilter(function(prev){return prev===path?null:path;});}
     function renderRecentsList(){
         return React.createElement('div',{className:'sidebar-scroll'},
@@ -17502,7 +17530,8 @@ function App(){
                 ):
                 React.createElement(React.Fragment,null,
                     React.createElement('div',{className:'viz-selector'},
-                        React.createElement('select',{className:'viz-select','aria-label':'Visualization type',value:graphConfig.vizType,onChange:function(e){var v=e.target.value;setGraphConfig(Object.assign({},graphConfig,{vizType:v}));if(v==='architecture'){setSelected(null);setBlastRadius(null);}}},
+                        React.createElement('select',{className:'viz-select','aria-label':'Visualization type',value:graphConfig.vizType,onChange:function(e){var v=e.target.value;setGraphConfig(Object.assign({},graphConfig,{vizType:v}));setRightTab(function(tab){return v==='throughline'?v:tab==='throughline'?'details':tab;});if(v==='architecture'){setSelected(null);setBlastRadius(null);}}},
+                            window.Throughline&&React.createElement('option',{value:'throughline'},'Map'),
                             React.createElement('option',{value:'graph'},'Graph'),
                             React.createElement('option',{value:'code'},'Code'),
                             React.createElement('option',{value:'graph3d'},'3D Graph'),
@@ -17515,6 +17544,7 @@ function App(){
                             React.createElement('option',{value:'architecture'},'Block Diagram')
                         )
                     ),
+                    graphConfig.vizType==='throughline'&&React.createElement(window.Throughline.View),
                     graphConfig.vizType==='graph'&&React.createElement('svg',{ref:svgRef}),
                     graphConfig.vizType==='code'&&renderCodeView(),
                     graphConfig.vizType==='graph3d'&&React.createElement('div',{ref:graph3dRef,className:'graph3d-container',style:{width:'100%',height:'100%'}}),
@@ -17640,12 +17670,14 @@ function App(){
                 }}),
                 data?React.createElement(React.Fragment,null,
                     React.createElement('div',{className:'panel-tabs'},
+                        graphConfig.vizType==='throughline'&&React.createElement('button',{className:'panel-tab tl-tab'+(rightTab==='throughline'?' active':''),onClick:function(){setRightTab('throughline');setDrillDown(null);}},iconLabel('activity','PATH')),
                         React.createElement('button',{className:'panel-tab'+(rightTab==='details'?' active':''),onClick:function(){setRightTab('details');setDrillDown(null);}},selected?iconLabel('file','FILE'):(graphConfig.vizType==='architecture'?iconLabel('layers','ARCH'):iconLabel('search','ISSUES'))),
                         React.createElement('button',{className:'panel-tab'+(rightTab==='patterns'?' active':''),onClick:function(){setRightTab('patterns');setDrillDown(null);}},iconLabel('puzzle','PATTERNS'),React.createElement('span',{className:'panel-tab-pill'},data.patterns.length)),
                         React.createElement('button',{className:'panel-tab'+(rightTab==='security'?' active':''),onClick:function(){setRightTab('security');setDrillDown(null);}},iconLabel('security','SECURITY'),data.stats.security>0&&React.createElement('span',{className:'panel-tab-pill alert'},data.stats.security)),
                         React.createElement('button',{className:'panel-tab'+(rightTab==='suggestions'?' active':''),onClick:function(){setRightTab('suggestions');setDrillDown(null);}},iconLabel('action','ACTIONS'),data.suggestions&&data.suggestions.length>0&&React.createElement('span',{className:'panel-tab-pill alert'},data.suggestions.length))
                     ),
                     React.createElement('div',{className:'panel-content'},
+                        rightTab==='throughline'&&React.createElement(window.Throughline.Panel),
                         rightTab==='details'&&(selected?React.createElement(React.Fragment,null,
                             React.createElement('button',{className:'top-btn',style:{width:'100%',marginBottom:12},onClick:function(){setSelected(null);setBlastRadius(null);selectedPathRef.current=null;if(nodesRef.current){nodesRef.current.selectAll('.nc,.nb').transition().duration(200).attr('opacity',1).attr('fill',function(n){return d3.select(this).classed('nb')?graphColorBlockFill(getNodeColor(n)):getNodeColor(n);});}if(vizUsesForceLinkParticles(graphConfig.vizType))queueForceLinkVisuals();else if(linksRef.current)linksRef.current.transition().duration(200).attr('stroke-opacity',0.4).attr('stroke',theme==='light'?'#ccc':'#333');}},'← Back to Issues'),
                             React.createElement('div',{className:'panel-header',style:{margin:'0 -12px 12px',padding:12}},

@@ -40,7 +40,11 @@ export function openTrace(ts, sys, code, facts) {
   let passed = new Map(); // parameter -> the function given for it
   let sure = true;
 
-  return { trace: (file, line) => traceFrom(startAt(file, line)), actions };
+  return {
+    trace: (file, line) => traceFrom(startAt(file, line)),
+    actions,
+    pages: () => [...pagesShowing()].map(([source, pages]) => [siteOf(source).file, pages]),
+  };
 
   // ---- The answer ----
 
@@ -481,7 +485,12 @@ export function openTrace(ts, sys, code, facts) {
     const add = (fn, about, shownIn) => {
       if (!fn || found.has(fn)) return;
       const reaches = [...reachedFrom(follow(fn).steps)];
-      const more = { reaches: reaches.slice(0, 12), tables: tablesIn(reaches), pages: pages.get(shownIn) || [] };
+      const more = {
+        reaches: reaches.slice(0, 12),
+        tables: tablesIn(reaches),
+        servers: serversIn(fn),
+        pages: pages.get(shownIn) || [],
+      };
       if (reaches.length) found.set(fn, { ...about, site: siteOf(nameNode(fn) || fn), ...more });
     };
     for (const source of ourFiles()) {
@@ -522,7 +531,7 @@ export function openTrace(ts, sys, code, facts) {
     for (const fn of found.keys()) reachedFrom(follow(fn).steps, seen);
     for (const source of ourFiles()) {
       const file = siteOf(source).file;
-      const inConvex = sys.directoryExists(full(dirname(file) + "/_generated"));
+      const inConvex = isConvexFile(file);
       if (!inConvex && !ROUTE.test(file)) continue;
       for (const symbol of checker.getExportsOfModule(checker.getSymbolAtLocation(source) || source.symbol)) {
         const value = exportedValue(file, symbol.name);
@@ -539,6 +548,37 @@ export function openTrace(ts, sys, code, facts) {
       }
     }
     return [...found.values()];
+  }
+
+  // The server files a function gets to, each with the tables used from there. Tables used without going to the server
+  // first, as a page that reads the database itself does, are under "".
+  function serversIn(fn) {
+    const servers = new Map();
+    const start = siteOf(fn).file;
+    (function look(steps, server) {
+      for (const s of steps) {
+        const to = s.to?.file;
+        // A helper in a server file is part of the function that calls it, not another place.
+        const next = to && (s.kind === "network" || (!server && runsOnServer(to))) ? to : server;
+        const known = servers.get(next) || new Map();
+        if (next || s.kind === "database") servers.set(next, known);
+        if (s.kind === "database")
+          for (const t of tablesIn([s.title])) known.set(t.name, known.get(t.name) || t.changes);
+        look(s.children, next);
+      }
+    })(follow(fn).steps, runsOnServer(start) ? start : "");
+    return [...servers].map(([file, tables]) => ({
+      file,
+      tables: [...tables].map(([name, changes]) => ({ name, changes })),
+    }));
+  }
+
+  function isConvexFile(file) {
+    return sys.directoryExists(full(dirname(file) + "/_generated"));
+  }
+
+  function runsOnServer(file) {
+    return ROUTE.test(file) || isConvexFile(file) || /^\s*["']use server["']/.test(sys.readFile(full(file)));
   }
 
   // Each source file -> the pages and layouts that import it, directly or through other files.
