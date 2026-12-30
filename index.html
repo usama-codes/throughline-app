@@ -3,19 +3,16 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CodeFlow — Open Source Architecture Intelligence</title>
-    <meta name="description" content="Visualize any GitHub repository's architecture in seconds. See dependencies, blast radius, code ownership, security issues, and design patterns. No installation required.">
+    <title>Throughline: understand a codebase by asking</title>
+    <meta name="description" content="Understand a TypeScript codebase by asking questions: what happens when someone clicks this, and what breaks if I change that line.">
     <meta name="keywords" content="code visualization, architecture, github, dependency graph, blast radius, code analysis, open source">
-    <meta name="author" content="CodeFlow">
     <meta name="robots" content="index, follow">
-    <meta property="og:title" content="CodeFlow — Visualize Your Codebase Architecture">
-    <meta property="og:description" content="Turn any GitHub repo into an interactive architecture map in seconds. Zero setup, privacy-first, runs in your browser.">
+    <meta property="og:title" content="Throughline: understand a codebase by asking">
+    <meta property="og:description" content="Understand a TypeScript codebase by asking questions: what happens when someone clicks this, and what breaks if I change that line.">
     <meta property="og:type" content="website">
-    <meta property="og:image" content="codeflow-social.png">
-    <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="CodeFlow — Visualize Your Codebase Architecture">
-    <meta name="twitter:description" content="Turn any GitHub repo into an interactive architecture map in seconds. Zero setup, privacy-first.">
-    <meta name="twitter:image" content="codeflow-social.png">
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:title" content="Throughline: understand a codebase by asking">
+    <meta name="twitter:description" content="Understand a TypeScript codebase by asking questions: what happens when someone clicks this, and what breaks if I change that line.">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2300ff9d' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M13 2 4 14h6l-1 8 9-12h-6l1-8z'/></svg>">
     <script src="./vendor/react/react.production.min.js"></script>
     <script src="./vendor/react-dom/react-dom.production.min.js"></script>
@@ -17359,7 +17356,7 @@ function App(){
                 React.createElement('div',{className:'mobile-brand-row'},
                     React.createElement('div',{className:'logo',onClick:function(){setShowPrivacy(true);}},
                         React.createElement('div',{className:'logo-mark'},React.createElement(Icon,{name:'logo',size:'l'})),
-                        React.createElement('span',{className:'logo-text'},'CODEFLOW')
+                        React.createElement('span',{className:'logo-text'},'THROUGHLINE')
                     ),
                     React.createElement('div',{className:'mobile-action-stack'},
                         data&&!localSourceKind&&React.createElement('button',{className:'top-btn mobile-icon-btn','aria-label':'Analyze Pull Request',title:'Pull Request',onClick:function(){setShowPR(true);},type:'button'},React.createElement(Icon,{name:'pull-request',size:'m'})),
@@ -17421,7 +17418,7 @@ function App(){
             ),
             React.createElement('div',{className:'logo',onClick:function(){setShowPrivacy(true);}},
                 React.createElement('div',{className:'logo-mark'},React.createElement(Icon,{name:'logo',size:'l'})),
-                React.createElement('span',{className:'logo-text'},'CODEFLOW')
+                React.createElement('span',{className:'logo-text'},'THROUGHLINE')
             ),
             React.createElement('div',{className:'repo-input-group'},
                 React.createElement('input',{className:'repo-input','aria-label':'Repository URL',placeholder:'owner/repo or GitHub URL',value:repoUrl,onChange:function(e){setRepoUrl(e.target.value);},onKeyDown:function(e){if(e.key==='Enter'&&!loading)analyze();}}),
@@ -17519,8 +17516,9 @@ function App(){
                 loading?React.createElement('div',{className:'loading'},React.createElement('div',{className:'spinner'}),React.createElement('div',{className:'loading-text'},'Analyzing...'),React.createElement('div',{className:'loading-progress'},progress)):
                 !data?React.createElement('div',{className:'empty-state'},
                     React.createElement(Icon,{name:'logo',size:'xxl',className:'empty-icon'}),
-                    React.createElement('div',{className:'empty-title'},'CodeFlow'),
-                    React.createElement('div',{className:'empty-desc'},'Visualize architecture, blast radius, ownership, patterns & security\n\nEnter a GitHub URL, open a folder, or load a ZIP archive'),
+                    React.createElement('div',{className:'empty-title'},'Throughline'),
+                    React.createElement('div',{className:'empty-desc'},'See what happens when someone clicks a button, from screen to database.\nPick any line and see what a change there would affect.\n\nPaste a GitHub link to a TypeScript repo, open a folder, or load a ZIP file'),
+                    React.createElement('a',{className:'tl-credit',href:'https://github.com/braedonsaunders/codeflow',target:'_blank',rel:'noopener'},'Built on CodeFlow by Braedon Saunders'),
                     parseUrl(repoUrl)&&React.createElement('div',{className:'github-hint'},
                         'The folder picker is faster when the API is rate-limited. ',
                         React.createElement('button',{type:'button',onClick:downloadCurrentGithubZip},'Download ZIP'),

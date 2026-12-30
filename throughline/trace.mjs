@@ -635,8 +635,21 @@ export function openTrace(ts, sys, code, facts) {
     return `${file}:${line}`;
   }
 
+  // The button that sends a form: the last one that does not say it is for something else.
+  function submitOf(form) {
+    let found = null;
+    (function look(n) {
+      const type = ts.isJsxOpeningLikeElement(n) && n.attributes.properties.find((p) => p.name?.getText() === "type");
+      const isButton = ts.isJsxOpeningLikeElement(n) && /button$/i.test(n.tagName.getText());
+      if (isButton && !/button|reset/.test(type?.initializer?.getText() || "")) found = n;
+      ts.forEachChild(n, look);
+    })(form);
+    return found;
+  }
+
   // The words on a button or field: its text, or the label it carries.
   function labelOf(element) {
+    if (element.tagName.getText() === "form") element = submitOf(element.parent) || element;
     const words = [];
     (function look(n) {
       if (ts.isJsxText(n)) words.push(n.text.trim());

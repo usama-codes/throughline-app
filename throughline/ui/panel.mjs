@@ -148,7 +148,7 @@ function Ripple({ file, line, targets, effects, complete, state }) {
       "p",
       { className: "tl-quiet" },
       effects.length
-        ? `${plural(code.length, "place")} could be affected, nearest first.`
+        ? `${plural(code.length, "place")} in ${plural(new Set(code.map((e) => e.site.file)).size, "file")} could be affected. ${plural(code.filter((e) => e.distance === 1).length, "place")} use it directly (marked 1); a higher number is further away.`
         : "No other line depends on it.",
     ),
     h(Effects, { effects: code, state }),
@@ -158,7 +158,37 @@ function Ripple({ file, line, targets, effects, complete, state }) {
   );
 }
 
+const FILES_SHOWN = 8;
+
+// One group for each file, the file with the nearest effect first.
 function Effects({ effects, state }) {
+  const [isAll, setIsAll] = React.useState(false);
+  const files = new Map();
+  for (const effect of effects) files.set(effect.site.file, [...(files.get(effect.site.file) || []), effect]);
+  const groups = [...files];
+  const hidden = isAll ? 0 : groups.length - FILES_SHOWN;
+  return h(
+    React.Fragment,
+    null,
+    groups
+      .slice(0, isAll ? groups.length : FILES_SHOWN)
+      .map(([file, inside]) =>
+        h(
+          "section",
+          { key: file, className: "tl-file" },
+          h("h3", { title: file }, file.split("/").slice(-2).join("/"), h("span", null, inside.length)),
+          h(Lines, {
+            effects: [...inside].sort((a, b) => a.distance - b.distance || a.site.line - b.site.line),
+            state,
+          }),
+        ),
+      ),
+    hidden > 0 &&
+      h("button", { className: "top-btn", onClick: () => setIsAll(true) }, `Show ${plural(hidden, "more file")}`),
+  );
+}
+
+function Lines({ effects, state }) {
   return h(
     "ol",
     { className: "tl-steps ripple" },

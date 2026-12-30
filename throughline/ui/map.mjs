@@ -108,6 +108,8 @@ const called = (title) =>
     ?.slice(1)
     .find(Boolean) || "";
 
+const SHARED_BY = 3;
+
 export function lightRipple(map, start, effects, pagesOf) {
   const known = new Set([...map.screens, ...map.servers]);
   const counts = new Map();
@@ -115,12 +117,15 @@ export function lightRipple(map, start, effects, pagesOf) {
     for (const key of placesOf(file)) counts.set(key, (counts.get(key) || 0) + 1);
   }
   const nodes = new Map([...counts].map(([key, count]) => [key, count === 1 ? "1 place" : `${count} places`]));
-  for (const key of placesOf(start)) nodes.set(key, "the change");
+  for (const key of [`s:${start}`, `p:${start}`]) if (known.has(key)) nodes.set(key, "the change");
   const edges = map.edges.map((edge) => edge.key).filter((key) => key.split("|").every((end) => nodes.has(end)));
   return { nodes, edges };
 
+  // Code that most pages share, such as a helper that formats money, says nothing about any one page.
   function placesOf(file) {
-    return [`s:${file}`, `p:${file}`, ...(pagesOf[file] || []).map((page) => `p:${page}`)].filter(
+    const pages = pagesOf[file] || [];
+    const own = pages.length <= SHARED_BY ? pages : [];
+    return [`s:${file}`, `p:${file}`, ...own.map((page) => `p:${page}`)].filter(
       (key, i, all) => known.has(key) && all.indexOf(key) === i,
     );
   }
