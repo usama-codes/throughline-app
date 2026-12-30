@@ -62,3 +62,15 @@ test("Code that many pages share does not light them all up", () => {
   const { nodes } = lightRipple(map, "hooks/x.ts", [effect("lib/money.ts"), effect("ui/card.tsx")], pages);
   assert.deepEqual([...nodes], [["p:" + page("a"), "1 place"]]);
 });
+
+test("A table is only called common when its lines would crowd the map", () => {
+  const routes = (count) =>
+    drawMap(
+      Array.from({ length: count }, (_, i) => ({
+        pages: [],
+        servers: [{ file: `app/api/${i}/route.ts`, tables: [{ name: "User", changes: false }] }],
+      })),
+    );
+  assert.deepEqual(routes(5).common, []);
+  assert.deepEqual(routes(20).common, ["User"]);
+});

@@ -1,7 +1,7 @@
 // What the map shows: screens on the left, server code in the middle, data on the right, and which of them a question
 // lights up. Everything here is plain data, so it can be tested without a browser.
 
-const FEW = 4; // with this few users, "everything uses it" is still worth drawing
+const FEW = 8; // up to this many lines to one table are still easy to read
 
 // { screens, servers, tables, edges, common }, from what the actions of a repo do.
 export function drawMap(actions) {
@@ -23,7 +23,7 @@ export function drawMap(actions) {
   const users = (key) => [...edges.keys()].filter((edge) => edge.endsWith(`|${key}`)).map((edge) => edge.split("|")[0]);
   // A table that nearly everything uses, such as `users`, would only add a line from every box.
   const most = nodes.s.size + (nodes.s.size ? 0 : nodes.p.size);
-  const common = [...nodes.t].filter((name) => most > FEW && users(`t:${name}`).length > most * 0.6);
+  const common = [...nodes.t].filter((name) => users(`t:${name}`).length > Math.max(FEW, most * 0.6));
 
   const screens = [...nodes.p].sort(byLayoutThenPath).map((file) => `p:${file}`);
   // Next to the middle of what uses it, so fewer lines cross.
