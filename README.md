@@ -71,6 +71,7 @@ Answer keys were written from the source first, then compared with what the tool
 | --- | --- | --- |
 | `fetch` to its Next.js route | lost-and-found-app, taxonomy | 42 of 42, none invented |
 | Code to its database table | raqam-ai (Convex), lost-and-found-app (Mongoose) | 258 of 258, none invented |
+| Code to its database table, Prisma | taxonomy, umami | 227 of 227, none invented |
 | Trace: steps found | 10 requests in two repos | 54 of 55, and 2 extra |
 | Ripple: places found, first 10 lines | the same two repos | 68 of 72, and 254 extra |
 | Ripple: places found, 7 lines written before it was rebuilt | the same two repos | 111 of 113, and 90 extra |
@@ -81,8 +82,9 @@ Answer keys were written from the source first, then compared with what the tool
 "Right" for a question means that it points to the code the key names. "No answer" means the free AI was too busy.
 
 **Read these with care.** The keys were written by an AI assistant that helped build this, at the owner's request, and
-no outsider has checked them. The network and database scores are from after their first mistakes were fixed. Expect
-less on a new repo. Method: [evals/by-hand.md](evals/by-hand.md).
+no outsider has checked them. The network, Convex and Mongoose scores are from after their first mistakes were fixed; the
+Prisma one is from its first run. Trace and Ripple have tests for Prisma but no scored answers yet. Expect less on a new
+repo. Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
 node evals/score.mjs path/to/raqam-ai                                      # everything without AI
@@ -92,7 +94,8 @@ npm test
 
 ## Known limits
 
-- TypeScript with the Next.js App Router, Convex or Mongoose. Prisma and other databases are not recognised yet.
+- TypeScript with the Next.js App Router, Convex, Mongoose or Prisma. Other databases are not recognised yet.
+- For Prisma, raw SQL is not read, and tables reached only through `include` or a nested write are not listed.
 - Only `fetch` and Convex calls are followed across the network, not axios, tRPC or server actions.
 - In a monorepo, imports from one package to another are not followed.
 - Ripple lists more than a person would: many of the extra places are true but minor.

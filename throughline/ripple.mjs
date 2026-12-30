@@ -28,11 +28,11 @@ const HANDS_BACK =
   /^(useCallback|memo|forwardRef|cache|useEffectEvent|useDeferredValue|freeze|structuredClone|stringify|parse|resolve|json|from|query|internalQuery|mutation|internalMutation|action|internalAction)$/;
 const RUNS_ONLY = /^(useEffect|useLayoutEffect|forEach|setTimeout|setInterval|describe|it|test)$/;
 const HAS_DEPENDENCIES = /^(useEffect|useLayoutEffect|useMemo|useCallback|useImperativeHandle)$/;
-const READS_LIST = /^(query|find)$/;
-const READS_ONE = /^(get|findOne|findById|findOneAnd\w+|findByIdAnd\w+)$/;
+const READS_LIST = /^(query|find|findMany)$/;
+const READS_ONE = /^(get|findUnique(OrThrow)?|findFirst(OrThrow)?|findOne|findById|findOneAnd\w+|findByIdAnd\w+)$/;
 
 export function openRipple(ts, code, facts, known) {
-  const { service, program, checker, label, imported, functionName, siteOf, isOurs, nodeAt, callAt } = code;
+  const { service, program, checker, label, imported, functionName, siteOf, isOurs, isMade, nodeAt, callAt } = code;
   const Kind = ts.SyntaxKind;
   const convexCalls = new Map(); // "convex/goals.ts#create" -> its uses
   for (const [use, target] of code.convexRefs()) convexCalls.set(target, [...(convexCalls.get(target) || []), use]);
@@ -199,12 +199,27 @@ export function openRipple(ts, code, facts, known) {
       (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isJsxAttribute(parent)) &&
       parent.name === used;
     if (isSet) {
-      if (item.setters) recordAt(used, item, `${label(used)} is set`);
+      if (item.setters)
+        recordAt(
+          used,
+          item,
+          `${label(used)} ${isMade(item.member.getSourceFile().fileName) ? inQuery(used) : "is set"}`,
+        );
     } else if (ts.isBindingElement(parent)) {
       for (const next of bind(parent.name, item.path)) follow({ ...next, calls: [] }, item);
     } else if (ts.isPropertyAccessExpression(parent) && parent.name === used) {
       if (!isOverwritten(parent)) reach(used, parent, item.path, item);
     } else if (ts.isEnumMember(parent) || !isDeclaration(parent)) reach(used, used, item.path, item);
+  }
+
+  // What naming a column does in a Prisma call: `{ where: { title } }` or `{ select: { title: true } }`.
+  function inQuery(used) {
+    const isPart = (n) =>
+      ts.isPropertyAssignment(n) && /^(where|cursor|orderBy|select|include|data)$/.test(label(n.name));
+    const part = ts.findAncestor(used.parent.parent, isPart);
+    if (!part || label(part.name) === "data") return "is set";
+    if (/^(select|include)$/.test(label(part.name))) return "is asked for";
+    return label(part.name) === "orderBy" ? "decides the order" : "decides which rows match";
   }
 
   // *node* gives a value whose *path* part changed: record what that does at *used*, then follow it further.
@@ -273,7 +288,7 @@ export function openRipple(ts, code, facts, known) {
   }
 
   function isLibrary(fileName) {
-    return /\/node_modules\/|\/typescript\/lib\//.test(fileName);
+    return !isMade(fileName) && /\/node_modules\/|\/typescript\/lib\//.test(fileName);
   }
 
   // The variable a name stands for: in `{ spent }` that is the variable, not the field.
@@ -778,6 +793,7 @@ export function openRipple(ts, code, facts, known) {
   }
 
   function onWrite(call, i, path, stored) {
+    if (stored[0].by === "prisma") return onPrismaWrite(path, stored);
     const isValue =
       i === call.arguments.length - 1 ||
       /^(create|insertMany)$/.test(stored[0].op) ||
@@ -792,6 +808,18 @@ export function openRipple(ts, code, facts, known) {
     // Mongoose hands back what it saved.
     const isBack = /^(create|findOneAndUpdate|findByIdAndUpdate)$/.test(stored[0].op) && value.length;
     return { text: `is saved in ${tables}`, follow, path: isBack ? value : undefined };
+  }
+
+  // `db.post.create({ data: { title } })`: everything is in one argument, and only some of it is saved.
+  function onPrismaWrite([part, ...rest], [{ table, op }]) {
+    if (part && !/^(data|create|update)$/.test(part)) return { text: `decides what is saved in ${table}` };
+    const value = isItem(rest[0]) ? rest.slice(1) : rest;
+    const isBack = value.length && !/Many$/.test(op);
+    return {
+      text: `is saved in ${table}`,
+      follow: value.length ? [{ table, path: value, unsure: true, isStored: true }] : [],
+      path: isBack ? (/Return$/.test(op) ? ["[]", ...value] : value) : undefined,
+    };
   }
 
   function onAttribute(attribute, path, done) {

@@ -28,7 +28,7 @@ const TEXT_EXT = new Set([
   'bash', 'zsh', 'fish', 'ps1', 'psm1', 'psd1', 'fs', 'fsi', 'fsx', 'ml',
   'mli', 'clj', 'cljs', 'cljc', 'elm', 'vba', 'bas', 'cls', 'pas', 'pp',
   'dpr', 'dpk', 'lpr', 'inc', 'html', 'htm', 'xhtml', 'md', 'markdown',
-  'json', 'yml', 'yaml', 'toml', 'css', 'scss', 'sql'
+  'json', 'yml', 'yaml', 'toml', 'css', 'scss', 'sql', 'prisma'
 ]);
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '::ffff:127.0.0.1']);

@@ -1,7 +1,7 @@
 // The repo opened in TypeScript, and ways to find things in it. The code is only ever read, never run.
 
 import { LIB_FOLDER } from "./memory-system.mjs";
-import { ROOT, dirname, full, short } from "./paths.mjs";
+import { dirname, full, short } from "./paths.mjs";
 
 export function openRepo(ts, sys, { options, files }) {
   const service = ts.createLanguageService({
@@ -28,6 +28,7 @@ export function openRepo(ts, sys, { options, files }) {
     functionName,
     siteOf,
     isOurs,
+    isMade: sys.isMade,
     nodeAt,
     callAt,
     convexRefs,
@@ -66,9 +67,7 @@ export function openRepo(ts, sys, { options, files }) {
   }
 
   function isOurs(fileName) {
-    return (
-      fileName.startsWith(ROOT + "/") && !fileName.includes("/node_modules/") && !fileName.includes("/_generated/")
-    );
+    return sys.isOurs(fileName) && !fileName.includes("/node_modules/") && !fileName.includes("/_generated/");
   }
 
   function nodeAt(fileName, position) {

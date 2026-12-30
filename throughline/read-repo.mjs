@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
-const NEEDED = /\.[cm]?[jt]sx?$|(^|\/)(tsconfig[^/]*|jsconfig|package)\.json$/;
+const NEEDED = /\.[cm]?[jt]sx?$|\.prisma$|(^|\/)(tsconfig[^/]*|jsconfig|package)\.json$/;
 const vendor = new URL("./vendor/", import.meta.url).pathname;
 
 export function readRepo(folder) {

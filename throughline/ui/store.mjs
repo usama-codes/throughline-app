@@ -4,7 +4,7 @@ import { askCode, askRepo, isReady } from "../ai/ask.mjs";
 import { drawMap, lightAnswer, lightNode, lightRipple, lightTrace, actionsAt } from "./map.mjs";
 import { recall, remember } from "./saved.mjs";
 
-const NEEDED = /\.[cm]?[jt]sx?$|(^|\/)(tsconfig[^/]*|jsconfig|package)\.json$/;
+const NEEDED = /\.[cm]?[jt]sx?$|\.prisma$|(^|\/)(tsconfig[^/]*|jsconfig|package)\.json$/;
 const START = {
   status: "empty",
   message: "",

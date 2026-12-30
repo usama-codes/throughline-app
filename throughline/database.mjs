@@ -1,7 +1,7 @@
 // Find database calls with TypeScript's type checker.
 //
 // Convex ids carry their table in their type. Mongoose documents often lose their type, so those are followed back to
-// the model they came from.
+// the model they came from. A Prisma call is known by the type of what it is called on, which prisma.mjs supplies.
 
 import { short } from "./paths.mjs";
 
@@ -10,11 +10,14 @@ const NAMES_TABLE_FIRST = { query: 1, insert: 1, get: 2, delete: 2, patch: 3, re
 const MODEL_READS = /^(find|findOne|findById|aggregate|count|countDocuments|estimatedDocumentCount|distinct|exists)$/;
 const MODEL_WRITES =
   /^(create|insertMany|insertOne|updateOne|updateMany|deleteOne|deleteMany|replaceOne|bulkWrite|findOneAnd\w+|findByIdAnd\w+)$/;
+const PRISMA_READS = /^(findMany|findUnique|findFirst|findUniqueOrThrow|findFirstOrThrow|count|aggregate|groupBy)$/;
+const PRISMA_WRITES = /^(create|update|upsert|delete|(create|update|delete)Many|(create|update)ManyAndReturn)$/;
+const PRISMA_CLIENT = /^(prisma|db|tx|trx|client)$/i; // what people call it
 const DOCUMENT_WRITES = /^(save|deleteOne|updateOne)$/;
 const MAYBE_DATABASE =
-  /\bdb\b|\.(save|create|find\w*|aggregate|count\w*|distinct|exists|\w+(One|Many)|bulkWrite)\s*[(<]/;
+  /\bdb\b|\.(save|create|update|upsert|delete|groupBy|find\w*|aggregate|count\w*|distinct|exists|\w+(One|Many)|bulkWrite)\s*[(<]/;
 
-export function findDatabaseSteps(ts, code) {
+export function findDatabaseSteps(ts, code, prismaModels = new Map()) {
   const { program, checker } = code;
   const found = [];
   const unresolved = [];
@@ -53,6 +56,13 @@ export function findDatabaseSteps(ts, code) {
       return;
     }
 
+    if (PRISMA_READS.test(op) || PRISMA_WRITES.test(op)) {
+      const access = PRISMA_READS.test(op) ? "read" : "write";
+      const { tables, sure, reason } = prismaTables(receiver);
+      if (tables.length) return void found.push({ ...where, access, tables, sure, reason, by: "prisma" });
+      if (reason) return void unresolved.push({ ...where, reason });
+    }
+
     const model = modelNamed(receiver);
     if (model && (MODEL_READS.test(op) || MODEL_WRITES.test(op))) {
       const access = MODEL_READS.test(op) ? "read" : "write";
@@ -73,6 +83,33 @@ export function findDatabaseSteps(ts, code) {
     } else if (op === "save" && models.size && !call.arguments.length && isAny(receiver)) {
       unresolved.push({ ...where, reason: "the code does not show which model is saved" });
     }
+  }
+
+  // Which tables `db.post` can be.
+  function prismaTables(receiver) {
+    const none = { tables: [], sure: false, reason: "" };
+    if (!prismaModels.size) return none;
+    const known = [...prismaModels.values()];
+    const names = members(checker.getNonNullableType(checker.getTypeAtLocation(receiver))).map((type) => {
+      const name = (type.aliasSymbol || type.symbol)?.name.match(/^(\w+)Delegate$/)?.[1];
+      return known.includes(name) ? name : null;
+    });
+    if (names.length && names.every(Boolean)) {
+      const sure = names.length === 1;
+      return { tables: names, sure, reason: "the type of the Prisma client names the table" };
+    }
+    // The client's own type can be lost, as when it comes from another package of a monorepo. Its name still says a lot.
+    const inner = ts.skipOuterExpressions(receiver);
+    const isAccess = ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner);
+    const owner = isAccess && ts.skipOuterExpressions(inner.expression);
+    const ownerName = owner && (ts.isPropertyAccessExpression(owner) ? owner.name : ts.isIdentifier(owner) && owner);
+    if (!ownerName || !PRISMA_CLIENT.test(ownerName.text)) return none;
+    if (ts.isElementAccessExpression(inner))
+      return { ...none, reason: "which table this Prisma call uses is only known when it runs" };
+    const table = isAny(inner) && prismaModels.get(inner.name.text);
+    return table
+      ? { tables: [table], sure: false, reason: "it is called on something named like a Prisma client" }
+      : none;
   }
 
   function isAny(node) {

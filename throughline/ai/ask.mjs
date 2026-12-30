@@ -3,8 +3,8 @@
 import * as limits from "./limits.mjs";
 
 const NOT_LISTED = /(^|\/)(_generated|tests?|__tests__)\/|(^|\/)components\/ui\/|\.(test|spec|stories|d)\.\w+$/;
-const SOURCE = /\.[cm]?[jt]sx?$|(^|\/)package\.json$/;
-const AT_THE_MARGIN = /^(?:export )?(?:default )?(?:async )?(?:function|const|class|type|interface|enum) (\w+)/gm;
+const SOURCE = /\.[cm]?[jt]sx?$|\.prisma$|(^|\/)package\.json$/;
+const AT_THE_MARGIN = /^(?:export )?(?:default )?(?:async )?(?:function|const|class|type|interface|enum|model) (\w+)/gm;
 const NAMES = [12, 4, 0]; // listed for one file; fewer when the repo is large
 const MOST_OF_ONE_FILE = 800;
 const LEAST_OF_ONE_FILE = 50; // less than this is not worth sending
