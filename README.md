@@ -53,7 +53,7 @@ about a whole repo uses two. Everyone shares one daily allowance; when it runs o
 Your browser                                              Server (api/ask.mjs)
   Codeflow's page   reads the repo
   Web worker        TypeScript itself, run on the repo      holds the Gemini key
-    links             fetch, useSWR -> the route.ts         writes the prompts
+    links             fetch, useQuery -> the route.ts       writes the prompts
     database          code -> the table it uses             checks every quote
     trace, ripple     follow values and calls
   Map and panel     <- plain-English questions only ->
@@ -79,6 +79,9 @@ Answer keys were written from the source first, then compared with what the tool
 | SWR: data a screen loads, or loads again | 186 places in saas-starter, Vercel's chatbot and Dub | 175 of 186, none invented |
 | SWR: Trace, steps found | 6 requests in the first two | 28 of 28, none extra |
 | SWR: Ripple, places found | 8 lines in all three | 76 of 76, and 53 extra |
+| React Query: requests sent, or sent again | 252 places in a Trello clone, ecommerce-template, next16-team-chat and umami | 250 of 252, and 3 invented |
+| React Query: Trace, steps found | the same four repos | 67 of 68, and 331 extra |
+| React Query: Ripple, places found | the same four repos | 84 of 85, and 399 extra |
 | Server actions: where the browser runs one | 63 places in a Trello clone, saas-starter and Dub | 63 of 63, none invented |
 | Server actions: Trace, steps found | 11 requests in the Trello clone and Dub | 52 of 52, none extra |
 | Server actions: Ripple, places found | 7 lines in all three | 30 of 31, and 36 extra |
@@ -101,6 +104,9 @@ showed were fixed. For Drizzle, the first run found 163 of 166 tables, all 53 st
 Ripple have tests for Prisma but no scored answers yet. The SWR rows are from after fixes too, and one wrong answer in the
 key was removed. Expect less on a new repo: SWR support found 3 links in inbox-zero at first, and 98 of 100 after
 [what it showed was fixed](docs/decisions/0008-swr-hooks-as-calls-to-the-fetcher.md).
+The React Query rows are from after fixes, and one wrong answer in the key was corrected. On new repos it found nothing in
+Chirp until axios was added, then 11 of 11 requests in breadit on the first run. Most of its extra trace steps are true
+database reads that the key left out ([details](docs/decisions/0009-react-query-hooks-by-type-and-key.md)).
 Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
@@ -115,8 +121,8 @@ npm test
 - For Prisma and Drizzle, SQL written as text is not read, and tables reached only through `include`, `with` or a nested
   write are not listed. What a sign-in library does with the database is not seen either.
 - A monorepo with many apps can be too big for the browser's memory. openstatus (3,877 files, 53 projects) is.
-- `fetch`, SWR hooks, Convex calls and server actions are followed across the network, not React Query, tRPC, or axios
-  outside a SWR hook. Routes in the older `pages/api` folder are not read.
+- `fetch`, axios, SWR, React Query, Convex calls and server actions are followed across the network, not tRPC, `ky` or
+  `ofetch`. Routes in the older `pages/api` folder are not read.
 - For server actions, what is typed into a form field is not followed to the `formData.get("title")` that reads it.
 - In a monorepo, a package is followed to its source, but not to files that are only made by a build.
 - Large repos are slow: Dub (2,320 files) takes about a minute and a half to open by name, and 1 GB of memory.
