@@ -4,12 +4,11 @@
 // own types are not in a repo that is read without node_modules, so a small version is added here.
 
 import { TEST_FILE } from "./links.mjs";
+import { openLookup } from "./lookup.mjs";
 
 const PACKAGE = "node_modules/swr";
 const LOADS = /^(useSWR|useSWRImmutable|useSWRInfinite|preload)$/;
 const HOLE = "\0";
-// These hand back the function they are given.
-const KEEPS_FUNCTION = /^(useCallback|cache|useEffectEvent)$/;
 
 // path -> text of each file to add, or nothing when the repo does not use SWR.
 export function swrTypes(files) {
@@ -33,6 +32,7 @@ export function swrTypes(files) {
 
 export function openSwr(ts, code, values) {
   const { program, checker, label } = code;
+  const { declarationOf, functionOf, property, returnsOf } = openLookup(ts, checker);
   const isUsed = program.getSourceFiles().some((source) => isSwr(source.fileName));
   const known = new Map(); // hook call -> the patterns of its keys
   let found = null; // every call that loads something, and the fetchers that are set with <SWRConfig>
@@ -80,13 +80,6 @@ export function openSwr(ts, code, values) {
       : null;
   }
 
-  function declarationOf(name) {
-    let symbol = checker.getSymbolAtLocation(name);
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    const declarations = symbol?.declarations || [];
-    return declarations.find((d) => d.body) || symbol?.valueDeclaration || declarations[0];
-  }
-
   // "all" for the `mutate` that is given a key, "own" for the one a hook gives back, "send" for `trigger`.
   function mutator(call) {
     if (!isUsed || !ts.isCallExpression(call)) return null;
@@ -127,18 +120,6 @@ export function openSwr(ts, code, values) {
     return found;
   }
 
-  // The value of a field, in an object written in place or kept in a variable.
-  function property(n, name) {
-    n = ts.skipOuterExpressions(n);
-    if (ts.isIdentifier(n)) {
-      const d = declarationOf(n);
-      return d && ts.isVariableDeclaration(d) && d.initializer ? property(d.initializer, name) : null;
-    }
-    if (!ts.isObjectLiteralExpression(n)) return null;
-    const p = n.properties.find((p) => p.name && label(p.name) === name);
-    return (p && (p.initializer || (ts.isShorthandPropertyAssignment(p) ? p.name : p.body && p))) || null;
-  }
-
   // {given: the code of the fetcher, isSure}. Null when the hook only keeps state. Which <SWRConfig> a hook is inside is
   // not known, so with several of them the first is taken and is not sure.
   function fetcherOf(hook) {
@@ -172,36 +153,6 @@ export function openSwr(ts, code, values) {
       }
     }
     return givenTo.get(fn) || [];
-  }
-
-  function functionOf(n, depth = 0) {
-    if (!n || depth > 10) return null;
-    if (ts.isFunctionLike(n)) return n.body ? n : null;
-    n = ts.skipOuterExpressions(n);
-    if (ts.isFunctionLike(n)) return n;
-    if (ts.isExpressionWithTypeArguments(n)) return functionOf(n.expression, depth + 1);
-    // `fetcher || orgFetcher`: the one that is written here, when the other comes from outside.
-    if (ts.isConditionalExpression(n)) return functionOf(n.whenTrue, depth + 1) || functionOf(n.whenFalse, depth + 1);
-    if (ts.isBinaryExpression(n)) return functionOf(n.left, depth + 1) || functionOf(n.right, depth + 1);
-    if (ts.isCallExpression(n) && KEEPS_FUNCTION.test(n.expression.getText().split(".").pop()))
-      return functionOf(n.arguments[0], depth + 1);
-    const name = ts.isPropertyAccessExpression(n) ? n.name : n;
-    const d = ts.isIdentifier(name) && !isInField(name) ? declarationOf(name) : shorthand(name);
-    if (!d) return null;
-    if (ts.isFunctionLike(d)) return d.body ? d : null;
-    return ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) ? functionOf(d.initializer, depth + 1) : null;
-  }
-
-  // `{ fetcher }`: the name is both the field and the variable, and the variable is the one wanted.
-  function isInField(name) {
-    return ts.isShorthandPropertyAssignment(name.parent) && name.parent.name === name;
-  }
-
-  function shorthand(name) {
-    if (!ts.isIdentifier(name)) return null;
-    let symbol = checker.getShorthandAssignmentValueSymbol(name.parent);
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    return symbol?.declarations?.find((d) => d.body) || symbol?.valueDeclaration;
   }
 
   // ---- Keys ----
@@ -245,17 +196,6 @@ export function openSwr(ts, code, values) {
       if (isConst) return next(d.initializer);
     }
     return [{ key: n, calls }];
-  }
-
-  function returnsOf(fn) {
-    if (!fn.body) return [];
-    if (!ts.isBlock(fn.body)) return [fn.body];
-    const given = [];
-    (function look(n) {
-      if (ts.isReturnStatement(n) && n.expression) given.push(n.expression);
-      else if (!ts.isFunctionLike(n)) ts.forEachChild(n, look);
-    })(fn.body);
-    return given;
   }
 
   // What has to be so for a hook to load anything: `isOpen` in `isOpen && "/api/team"`.

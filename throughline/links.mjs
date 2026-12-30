@@ -4,15 +4,18 @@
 // function's callers. A link is "proven" when the code leaves one possible route and method, and "likely" otherwise.
 // A call that cannot be linked is reported as a gap.
 
+import { openLookup } from "./lookup.mjs";
 import { basename, dirname } from "./paths.mjs";
 import { UNKNOWN } from "./values.mjs";
 
 const ROUTE_FILE = /^((?:.*?\/)??)(?:src\/)?app\/((?:.*\/)?)route\.(?:ts|js|tsx|jsx)$/;
 export const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[jt]sx?$/;
+const AXIOS_METHOD = /^(get|delete|head|options|post|put|patch)$/;
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const FETCH = /^(window\.|globalThis\.)?fetch$/;
 const KEEPS_FUNCTION = /^(React\.)?(useCallback|cache|useEffectEvent)$/;
 const HOLE = "\0";
+const MAX_FITTING = 8; // an address that could be more routes than this says nothing
 
 // Every route of the repo: { app: folder of the Next.js app, segments, file, methods, isRewritten }.
 export function findRoutes(ts, files) {
@@ -50,6 +53,7 @@ function exportedNames(ts, source) {
 // The links from fetch calls to route handlers, and the calls left unlinked.
 export function linkFetches(ts, code, routes, values, swr) {
   const { service, functionName, siteOf, nodeAt } = code;
+  const { declarationOf, property } = openLookup(ts, code.checker);
   const callersOf = new Map(); // function -> the calls to it
   const links = new Map();
   const gaps = new Map();
@@ -58,7 +62,10 @@ export function linkFetches(ts, code, routes, values, swr) {
     const { links, gaps } = resolve(request);
     keep({ links, gaps: gaps.filter((gap) => !gap.isUnreadable) });
   }
-  return { links: [...links.values()], gaps: [...gaps.values()] };
+  return {
+    links: [...links.values()],
+    gaps: [...gaps.values()].filter((gap) => !isOtherChoice(gap)).map(({ guess, ...gap }) => gap),
+  };
 
   function keep(outcome) {
     for (const link of outcome.links) {
@@ -66,6 +73,16 @@ export function linkFetches(ts, code, routes, values, swr) {
       if (!links.has(key) || link.confidence === "likely") links.set(key, link);
     }
     for (const gap of outcome.gaps) gaps.set(`${gap.site.file}:${gap.site.line}:${gap.reason}`, gap);
+  }
+
+  // A function that makes addresses can give several, by its settings. When one of them has a route, the others are not
+  // calls that are broken.
+  function isOtherChoice(gap) {
+    if (!gap.guess) return false;
+    const isIn = (place, places) => places.some((p) => p.file === place.file && p.line === place.line);
+    return [...links.values()].some(
+      (x) => isIn(x.site, [gap.site, ...gap.guess]) || isIn(gap.site, [x.site, ...x.via]),
+    );
   }
 
   // SWR hooks whose fetcher sends its request in a way that is not read here, such as axios. The key is still the
@@ -94,20 +111,56 @@ export function linkFetches(ts, code, routes, values, swr) {
   // the functions already stepped out of.
   function requests() {
     const found = [];
+    const usesAxios = code.ourSources().some((source) => /["']axios["']/.test(source.text));
     for (const source of code.ourSources()) {
-      if (!source.text.includes("fetch") || TEST_FILE.test(siteOf(source).file)) continue;
+      if (!(usesAxios || source.text.includes("fetch")) || TEST_FILE.test(siteOf(source).file)) continue;
       (function look(n) {
-        if (ts.isCallExpression(n) && n.arguments.length && FETCH.test(n.expression.getText())) {
-          for (const url of values.text(n.arguments[0])) {
-            for (const method of values.options(n.arguments[1])) {
-              found.push({ at: n.expression, url, method, via: [], passed: [] });
-            }
-          }
+        if (ts.isCallExpression(n) && n.arguments.length) {
+          const before = values.helped();
+          const sent = FETCH.test(n.expression.getText())
+            ? { urls: values.text(n.arguments[0]), methods: values.options(n.arguments[1]) }
+            : usesAxios && sentByAxios(n);
+          const isGuess = values.helped() > before;
+          for (const url of sent?.urls || [])
+            for (const method of sent.methods)
+              found.push({ at: n.expression, url, method, via: [], passed: [], isGuess, client: sent.client });
         }
         ts.forEachChild(n, look);
       })(source);
     }
     return found;
+  }
+
+  // `axios.get(url)`, `axios({ url, method })`, and the same on `axios.create({ baseURL })`.
+  function sentByAxios(n) {
+    const isMember = ts.isPropertyAccessExpression(n.expression);
+    const name = isMember ? n.expression.name.text : null;
+    if (isMember && name !== "request" && !AXIOS_METHOD.test(name)) return null;
+    const bases = baseOf(isMember ? n.expression.expression : n.expression);
+    if (!bases) return null;
+    const [first, second] = n.arguments;
+    const isConfig = ts.isObjectLiteralExpression(ts.skipOuterExpressions(first));
+    const address = isConfig ? property(first, "url") : first;
+    const paths = values.text(address);
+    const urls = bases.flatMap((base) => paths.map((path) => values.put(base, path)));
+    const isNamed = AXIOS_METHOD.test(name);
+    return { client: "axios", urls, methods: isNamed ? [[name]] : values.options(isConfig ? first : second) };
+  }
+
+  // The addresses an axios client puts in front of what it is given. Null for anything that is not one.
+  function baseOf(n, depth = 0) {
+    n = ts.skipOuterExpressions(n);
+    if (!ts.isIdentifier(n) || depth > 5) return null;
+    const own = code.checker.getSymbolAtLocation(n)?.declarations?.[0];
+    const from = own && ts.findAncestor(own, ts.isImportDeclaration);
+    if (from?.moduleSpecifier.text === "axios") return [[]];
+    const d = declarationOf(n);
+    if (d && ts.isExportAssignment(d)) return baseOf(d.expression, depth + 1);
+    const made = d && ts.isVariableDeclaration(d) && d.initializer && ts.skipOuterExpressions(d.initializer);
+    if (!made || !ts.isCallExpression(made) || !ts.isPropertyAccessExpression(made.expression)) return null;
+    if (made.expression.name.text !== "create" || !baseOf(made.expression.expression, depth + 1)) return null;
+    const base = made.arguments[0] && property(made.arguments[0], "baseURL");
+    return base ? values.text(base) : [[]];
   }
 
   // Link *request* where it is made if its own code settles the route, else from each caller.
@@ -143,11 +196,16 @@ export function linkFetches(ts, code, routes, values, swr) {
     const found = [];
     for (const { args, at, hook, calls } of callers(fn, name)) {
       let choices = [new Map()];
+      const before = values.helped();
       for (const p of params) {
-        const passed = values.through(values.argument(args, p), calls);
+        const given = values.through(values.argument(args, p), calls);
+        // `/boards/${id || ""}`: with no id nothing is asked, so that is not another address.
+        const isId = request.url.some((part, i) => part === p && String(request.url[i - 1]).endsWith("/"));
+        const passed = isId && given.length > 1 ? given.filter((value) => value.some((part) => part !== "")) : given;
         choices = choices.flatMap((given) => passed.map((value) => new Map([...given, [p, value]])));
       }
       const outer = { ...request, at, via: [placeOf(request.at), ...request.via], passed: [...request.passed, fn] };
+      if (values.helped() > before) outer.isGuess = true;
       if (hook) Object.assign(outer, { hook, key: values.through(values.text(args[0]), calls)[0] });
       for (const given of choices) found.push(filled(outer, given));
     }
@@ -175,15 +233,20 @@ export function linkFetches(ts, code, routes, values, swr) {
       );
     callersOf.set(fn, found);
     if (!name) return found;
-    for (const { references } of service.findReferences(name.getSourceFile().fileName, name.getStart()) || []) {
-      for (const { fileName, textSpan } of references) {
-        const at = nodeAt(fileName, textSpan.start);
-        if (!at || TEST_FILE.test(siteOf(at).file) || ts.findAncestor(at, (n) => n === fn)) continue;
-        const callee = ts.isPropertyAccessExpression(at.parent) && at.parent.name === at ? at.parent : at;
-        if (ts.isCallExpression(callee.parent) && callee.parent.expression === callee)
-          found.push({ args: [...callee.parent.arguments], at });
+    const names = [name];
+    for (const name of names)
+      for (const { references } of service.findReferences(name.getSourceFile().fileName, name.getStart()) || []) {
+        for (const { fileName, textSpan } of references) {
+          const at = nodeAt(fileName, textSpan.start);
+          if (!at || TEST_FILE.test(siteOf(at).file) || ts.findAncestor(at, (n) => n === fn)) continue;
+          // `const { get } = useApi()` gives the function another name to look for.
+          const taken = ts.isBindingElement(at.parent) && ts.isIdentifier(at.parent.name) && at.parent.name;
+          if (taken && !names.includes(taken)) names.push(taken);
+          const callee = ts.isPropertyAccessExpression(at.parent) && at.parent.name === at ? at.parent : at;
+          if (ts.isCallExpression(callee.parent) && callee.parent.expression === callee)
+            found.push({ args: [...callee.parent.arguments], at });
+        }
       }
-    }
     return found;
   }
 
@@ -219,6 +282,8 @@ export function linkFetches(ts, code, routes, values, swr) {
 
     const { fitting, neighbours } = candidates(siteOf(request.at).file, segments);
     if (!fitting.length) return { ...none, gaps: [gap(request, `no route matches ${shown}`)] };
+    if (fitting.length > MAX_FITTING)
+      return { ...none, gaps: [gap(request, `${shown} could be any of ${fitting.length} routes`)] };
     if (fitting.length > 1) doubts.push(`${fitting.length} routes could match`);
     if (neighbours.length) doubts.push(`the unknown part could also be ${neighbours.join(" or ")}`);
     if (fitting.some((r) => r.isRewritten)) doubts.push("next.config changes addresses");
@@ -241,6 +306,7 @@ export function linkFetches(ts, code, routes, values, swr) {
           confidence: doubts.length ? "likely" : "proven",
           reason: reason + (doubts.length ? `, but ${doubts.join(" and ")}` : ""),
           via: request.via,
+          ...(request.client && { client: request.client }),
           ...(request.hook && { by: "swr", hook: placeOf(request.hook.expression), key: request.key.map(known) }),
         });
       }
@@ -280,7 +346,7 @@ export function linkFetches(ts, code, routes, values, swr) {
   }
 
   function gap(request, reason) {
-    return { site: placeOf(request.at), reason };
+    return { site: placeOf(request.at), reason, ...(request.isGuess && { guess: request.via }) };
   }
 }
 
