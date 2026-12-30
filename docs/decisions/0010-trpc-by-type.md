@@ -48,7 +48,8 @@ It also found a real bug. In photography-website, `use-photo-editor.ts:36` reloa
 for 12, so the screen keeps the old list. Trace shows a gap there.
 
 **Repos it had not seen.** Here a text search for calls stood in for a hand-written answer, so this shows whether a call
-is found and joined to a procedure, not whether the whole trace is right.
+is found and joined to a procedure, not whether the whole trace is right. Calls to `setData` are not counted: they
+change data that is already on the screen and send nothing.
 
 | Repos                                                                                                  | First run  | What was missing                                   |
 | ------------------------------------------------------------------------------------------------------ | ---------- | -------------------------------------------------- |
