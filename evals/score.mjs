@@ -47,7 +47,11 @@ if (broken.length)
 
 const cases = JSON.parse(readFileSync(here + "by_hand.json", "utf8"));
 byHand("traces", (file, line) => engine.trace(file, line).steps, "start", "steps");
-byHand("ripples", (file, line) => engine.ripple(file, line).effects, "line", "affects");
+const ripple = (file, line) => engine.ripple(file, line).effects;
+byHand("ripples", ripple, "line", "affects", (c) => !c.fresh);
+// Written before Ripple was rewritten and not looked at while it was, so they show how it does on lines it was not
+// tuned for.
+byHand("fresh ripples", ripple, "line", "affects", (c) => c.fresh);
 
 function answers(kind) {
   const file = `${here}${name}.${kind}.txt`;
@@ -68,9 +72,10 @@ function compare(kind, found) {
   for (const row of extra) console.log(`  invented ${row}`);
 }
 
-function byHand(kind, ask, place, wanted) {
+function byHand(title, ask, place, wanted, isMine = () => true) {
+  const kind = title.split(" ").at(-1);
   const total = { found: 0, expected: 0, extra: 0, named: 0 };
-  for (const example of cases[kind].filter((c) => c.repo === name)) {
+  for (const example of cases[kind].filter((c) => c.repo === name && isMine(c))) {
     const [file, line] = example[place];
     const results = ask(file, line).map((r) => [r.site.file, r.site.line, r.confidence]);
     const isSame = (a, b) => a[0] === b[0] && Math.abs(a[1] - b[1]) <= NEAR;
@@ -90,6 +95,6 @@ function byHand(kind, ask, place, wanted) {
   }
   if (total.expected)
     console.log(
-      `== ${kind}: ${total.found} of ${total.expected} found, ${total.extra} extra out of ${total.named} named ==`,
+      `== ${title}: ${total.found} of ${total.expected} found, ${total.extra} extra out of ${total.named} named ==`,
     );
 }
