@@ -1,0 +1,8 @@
+# What the public site does not need
+/card
+/cli
+/docs
+/evals
+/scripts
+/tests
+/.github

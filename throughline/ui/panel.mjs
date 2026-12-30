@@ -25,6 +25,8 @@ export function Panel() {
 
 // ---- Before a question ----
 
+const EXAMPLES = ["What does this app do?", "How does signing in work?", "What data does it store?"];
+
 function Start({ state }) {
   const byPage = state.map.screens.map((key) => [
     nameOf(key),
@@ -40,6 +42,19 @@ function Start({ state }) {
       { className: "tl-quiet" },
       "You will see every step it takes, from the click to the database. Or click any box on the map, or any line of a file.",
     ),
+    state.canAsk &&
+      h(
+        "section",
+        { className: "tl-group" },
+        h("h3", null, "Or ask the AI"),
+        h(
+          "ul",
+          null,
+          EXAMPLES.map((question) =>
+            h("li", { key: question }, h("button", { onClick: () => ask(question) }, h("b", null, question))),
+          ),
+        ),
+      ),
     [...byPage, ["Not on a screen", elsewhere]]
       .filter(([, actions]) => actions.length)
       .map(([name, actions]) => h(Actions, { key: name, name, actions })),

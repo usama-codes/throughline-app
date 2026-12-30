@@ -6,5 +6,7 @@ import * as store from "./store.mjs";
 import { View } from "./view.mjs";
 
 const { load, save, restore, clear, openSource } = store;
-window.Throughline = { View, Panel, load, save, restore, forget, clear, openSource };
+// Repos to try first. The engine is measured on these three.
+const examples = ["usama-codes/raqam-ai", "usama-codes/lost-and-found-app", "shadcn-ui/taxonomy"];
+window.Throughline = { View, Panel, load, save, restore, forget, clear, openSource, examples };
 window.dispatchEvent(new Event("throughline-ready"));

@@ -40,3 +40,6 @@ docs/superpowers/
 *_old.*
 *_copy.*
 *.swp
+
+# Vercel
+.vercel

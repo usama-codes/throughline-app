@@ -17529,6 +17529,9 @@ function App(){
                     React.createElement(Icon,{name:'logo',size:'xxl',className:'empty-icon'}),
                     React.createElement('div',{className:'empty-title'},'Throughline'),
                     React.createElement('div',{className:'empty-desc'},'See what happens when someone clicks a button, from screen to database.\nPick any line and see what a change there would affect.\n\nPaste a GitHub link to a TypeScript repo, open a folder, or load a ZIP file'),
+                    window.Throughline&&React.createElement('div',{className:'tl-examples'},'Or try one:',window.Throughline.examples.map(function(repo){
+                        return React.createElement('button',{key:repo,type:'button',className:'top-btn',onClick:function(){setRepoUrl(repo);setTimeout(function(){var btn=document.getElementById('analyze-btn');if(btn)btn.click();},0);}},repo);
+                    })),
                     React.createElement('a',{className:'tl-credit',href:'https://github.com/braedonsaunders/codeflow',target:'_blank',rel:'noopener'},'Built on CodeFlow by Braedon Saunders'),
                     parseUrl(repoUrl)&&React.createElement('div',{className:'github-hint'},
                         'The folder picker is faster when the API is rate-limited. ',
