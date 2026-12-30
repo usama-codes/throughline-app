@@ -357,6 +357,19 @@ test("Server functions nothing on screen reaches are actions too", () => {
   );
 });
 
+test("A route is named by its address, without the folders Next.js leaves out", () => {
+  const repo = new Repo();
+  const code = `import { ctx } from "ctx";
+export async function GET() {
+  await ctx.db.insert("votes", {});
+}
+`;
+  for (const folder of ["src/app/(chat)/api/vote", "apps/web/app/@modal/app/[id]", "app"])
+    repo.file(`${folder}/route.ts`, code);
+  const names = repo.actions().map((action) => action.name);
+  assert.deepEqual(names.sort(), ["GET /", "GET /api/vote", "GET /app/[id]"]);
+});
+
 for (const name of ["loose.goals.create", "(api as any).goals.create"]) {
   test("A renamed convex api is still recognised", () => {
     const repo = new Repo();

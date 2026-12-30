@@ -9,6 +9,7 @@ const MAX_STEPS = 200;
 const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[jt]sx?$/;
 const PAGE = /^(?:.*?\/)??(?:src\/)?app\/((?:.*\/)?)(page|layout)\.[jt]sx?$/;
 const ROUTE = /(^|\/)app\/(.*\/)?route\.[jt]sx?$/;
+const NOT_IN_ADDRESS = /^(\(.*\)$|@)/; // folders such as (chat) and @modal
 const HTTP_METHOD = /^(GET|POST|PUT|PATCH|DELETE)$/;
 // These hand back the function they are given instead of running it.
 const KEEPS_FUNCTION = /^(useCallback|memo|forwardRef|cache|useEffectEvent)$/;
@@ -22,6 +23,15 @@ const AFTER_SHOWN = /^(useEffect|useLayoutEffect)$/;
 const ACTION_STATE = /^(useActionState|useFormState)$/; // [state, run]
 const SAFE_ACTION = /^use(Action|OptimisticAction|StateAction)$/; // next-safe-action: { execute, executeAsync }
 const RUNS_ACTION = /^execute(Async)?$/;
+
+// "/api/vote" for "app/(chat)/api/vote/route.ts"
+function addressOf(routeFile) {
+  const folders = routeFile.match(/(?:^|\/)app\/(.*\/)?route\./)[1] || "";
+  return `/${folders
+    .split("/")
+    .filter((folder) => folder && !NOT_IN_ADDRESS.test(folder))
+    .join("/")}`;
+}
 
 export function openTrace(ts, sys, code, facts) {
   const { program, checker, label, functionName, siteOf, isOurs, callAt } = code;
@@ -773,12 +783,7 @@ export function openTrace(ts, sys, code, facts) {
         const fn = inConvex ? convexHandler(value) : HTTP_METHOD.test(symbol.name) && exported(file, symbol.name);
         if (!fn || !ts.isFunctionLike(fn) || seen.has(place(siteOf(fn)))) continue;
         const module = basename(file).replace(/\.[jt]sx?$/, "");
-        const name = inConvex
-          ? `${module}.${symbol.name}`
-          : `${symbol.name} /${dirname(file)
-              .split("/app/")
-              .pop()
-              .replace(/^app\//, "")}`;
+        const name = inConvex ? `${module}.${symbol.name}` : `${symbol.name} ${addressOf(file)}`;
         add(fn, { name, label: "", trigger: "server", component: "" });
       }
     }
