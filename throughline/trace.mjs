@@ -22,6 +22,8 @@ const AFTER_SHOWN = /^(useEffect|useLayoutEffect)$/;
 // Library hooks that take a server action, and what they give back that runs it.
 const ACTION_STATE = /^(useActionState|useFormState)$/; // [state, run]
 const SAFE_ACTION = /^use(Action|OptimisticAction|StateAction)$/; // next-safe-action: { execute, executeAsync }
+const LOADS = /^(useSWR|useSWRImmutable|useSWRInfinite|preload)$/;
+const LOADS_LATER = /^use(SWR|SWRImmutable|SWRInfinite|SWRMutation)$/;
 const RUNS_ACTION = /^execute(Async)?$/;
 
 // "/api/vote" for "app/(chat)/api/vote/route.ts"
@@ -37,6 +39,7 @@ export function openTrace(ts, sys, code, facts) {
   const { program, checker, label, functionName, siteOf, isOurs, callAt } = code;
   const convexRefs = code.convexRefs();
   const serverActions = openServerActions(ts, code);
+  const { swr } = facts;
 
   const links = new Map(); // call -> the requests it sends
   for (const link of facts.links) {
@@ -66,6 +69,7 @@ export function openTrace(ts, sys, code, facts) {
     trace: (file, line) => traceFrom(startAt(file, line)),
     actions,
     serverCalls,
+    reloads,
     pages: () => [...pagesShowing()].map(([source, pages]) => [siteOf(source).file, pages]),
     // What ripple.mjs needs to know about calls, so that both follow the same connections.
     known: {
@@ -75,6 +79,7 @@ export function openTrace(ts, sys, code, facts) {
       isInBrowser: (n) => serverActions.isInBrowser(n.getSourceFile()),
       isServerFile: (n) => serverActions.marked(n.getSourceFile()) === "server",
       actionHook,
+      loadedBy,
       refIn,
       exported,
       stored: storedAt,
@@ -90,7 +95,13 @@ export function openTrace(ts, sys, code, facts) {
     const { steps, leftOut } = begun(begin);
     const start = step("start", `${nameOf(begin)} runs`, siteOf(nameNode(begin) || begin), { children: steps });
     const flat = [];
-    (function flatten({ children, weak, action, ...rest }, depth) {
+    const loaded = new Set();
+    (function flatten({ children, weak, action, answer, ...rest }, depth) {
+      if (answer && loaded.has(answer)) {
+        // SWR keeps the answer under its key, so a second hook with the same key does not ask again.
+        rest.title = rest.title.replace(/^Sends/, "Shares the answer to");
+        children = [];
+      } else if (answer) loaded.add(answer);
       if (flat.length < MAX_STEPS) flat.push({ depth, ...rest });
       if (flat.length < MAX_STEPS || children.length) for (const child of children) flatten(child, depth + 1);
     })(start, 0);
@@ -217,11 +228,14 @@ export function openTrace(ts, sys, code, facts) {
     const name = calledName(n);
     const text = name ? label(name) : "";
     const at = siteOf(name || n);
+    if (swr.kindOf(n) && swr.kindOf(n) !== "mutate") return hook(n, name || n, when, add);
     const known = { sent: links.get(n), stored: storedAt(n, text), ref: refIn(args) };
     const isFact = known.sent || known.stored || known.ref;
     const either = isFact || ts.isNewExpression(n) ? [] : targets(n.expression);
     const callee = isFact ? {} : either[0] || target(n.expression, true);
     const isRequest = either.some((t) => t.action) && serverActions.isInBrowser(n.getSourceFile());
+    const asked = loadedBy(n, callee);
+    if (asked) return loadAgain(n, asked, name || n, when, add);
 
     // A function written in the call, or named in it, runs here unless one of our own functions decides when.
     for (const arg of args) {
@@ -312,6 +326,93 @@ export function openTrace(ts, sys, code, facts) {
     if (callee.passed) {
       add(step("gap", `${callee.passed} is passed in, so what it runs is not known here`, at, { when, weak: true }));
     }
+  }
+
+  // `useSWR(key, fetcher)` runs the fetcher with the key.
+  function hook(n, at, when, add) {
+    for (const arg of n.arguments) walk(arg, when, add);
+    if (!LOADS.test(swr.kindOf(n))) return;
+    const condition = swr.conditionOf(n);
+    const text = condition && `${condition.isNot ? "not: " : ""}${brief(condition.given)}`;
+    for (const s of stepsOf(n, at, text ? [...when, text] : when)) add(s);
+  }
+
+  // What a hook does to get its data: the request it sends, or else whatever its fetcher does.
+  function stepsOf(n, at, when, { isAgain = false, wanted } = {}) {
+    const sent = swr.linksOf(n, wanted);
+    if (sent.length)
+      return sent.map((link) =>
+        step("network", `Sends ${link.request}${isAgain ? " again" : ""}`, siteOf(at), {
+          ...routeHandler(link.handler.file, link.handler.name),
+          when,
+          confidence: link.confidence,
+          reason: link.reason,
+          answer: isAgain ? null : `${link.request} ${swr.literalKey(n) || place(siteOf(n))}`,
+        }),
+      );
+    const fetcher = swr.fetcherOf(n);
+    const found = fetcher ? target(fetcher.given) : {};
+    if (found.action && serverActions.isInBrowser(n.getSourceFile())) return [serverStep(found.action, at, when)];
+    if (!found.fn || running.has(found.fn)) return [];
+    const title = `${ts.isFunctionLike(fetcher.given) ? "the fetcher" : nameOf(found.fn)} runs${isAgain ? " again" : ""}`;
+    return [into(found.fn, title, at, when, found.captured, fetcher.isSure)];
+  }
+
+  // For a call to SWR's `mutate`, `setSize` or `trigger`: {hooks} it makes load, and whether it may be none of them.
+  // Null for any other call.
+  function loadedBy(n, callee = target(n.expression)) {
+    const made = callee.swr;
+    if (made && /^(mutate|setSize|trigger)$/.test(made.name) && LOADS_LATER.test(swr.kindOf(made.hook))) {
+      const isOnlyShown = made.name === "mutate" && !swr.isLoadedAgain(n.arguments[1]);
+      return { hooks: [made.hook], kind: made.name, isSure: true, isOnlyShown };
+    }
+    if (swr.mutator(n) !== "all") return null;
+    const isOnlyShown = !swr.isLoadedAgain(n.arguments[2]);
+    return { ...swr.hooksWith(n.arguments[0]), kind: "mutate", isAll: true, isSure: false, isOnlyShown };
+  }
+
+  function loadAgain(n, asked, at, when, add) {
+    for (const arg of n.arguments) {
+      walk(arg, when, add);
+      const isPicking = asked.isPicked && arg === n.arguments[0];
+      // `mutate(key, async (old) => { ... })` runs what it is given.
+      if (ts.isFunctionLike(arg) && !isPicking && !running.has(arg)) {
+        running.add(arg);
+        walk(arg.body, when, add);
+        running.delete(arg);
+      }
+    }
+    if (asked.isOnlyShown) return;
+    const isAgain = asked.kind !== "trigger";
+    const steps = asked.hooks.flatMap((made) => stepsOf(made, at, when, { isAgain, wanted: asked.wanted }));
+    const seen = new Set();
+    for (const s of steps) {
+      if (seen.has(s.title)) continue; // several hooks with one key send one request
+      seen.add(s.title);
+      add(asked.isSure ? s : { ...s, confidence: "likely", reason: "only if something on the screen uses this data" });
+    }
+    if (!asked.isAll || asked.hooks.length) return;
+    const why = asked.isPicked
+      ? "a function picks what is loaded again"
+      : asked.isUnknown
+        ? "what is loaded again cannot be read from the code"
+        : `no useSWR call has the key ${asked.shown}, so nothing is loaded again`;
+    add(step("gap", `Not followed: ${why}`, siteOf(at), { when }));
+  }
+
+  // Every call that makes SWR ask a route again.
+  function reloads() {
+    const found = [];
+    for (const source of ourFiles()) {
+      (function look(n) {
+        const asked = (swr.mutator(n) || swr.isUntyped(n)) && loadedBy(n);
+        if (asked?.kind === "mutate" && !asked.isOnlyShown)
+          for (const link of asked.hooks.flatMap((hook) => swr.linksOf(hook, asked.wanted)))
+            found.push({ site: siteOf(calledName(n) || n), handler: link.handler, confidence: "likely" });
+        ts.forEachChild(n, look);
+      })(source);
+    }
+    return [...new Map(found.map((x) => [JSON.stringify([x.site, x.handler]), x])).values()];
   }
 
   function into(fn, title, at, when, given, isSure = true) {
@@ -449,7 +550,7 @@ export function openTrace(ts, sys, code, facts) {
   function named(n, isNew) {
     const value = valueOf(n);
     if (!value) return {};
-    if (value.passed) return value;
+    if (value.passed || value.swr) return value;
     if (ts.isClassLike(value)) {
       const maker = isNew && value.members.find((m) => ts.isConstructorDeclaration(m) && m.body);
       return maker ? { fn: maker, sure } : {};
@@ -494,6 +595,7 @@ export function openTrace(ts, sys, code, facts) {
     }
     if (!ts.isCallExpression(n)) return null;
 
+    if (swr.kindOf(n)) return n;
     const name = calledName(n);
     const text = name ? label(name) : "";
     if (KEEPS_FUNCTION.test(text)) return next(n.arguments[0]);
@@ -602,6 +704,7 @@ export function openTrace(ts, sys, code, facts) {
   }
 
   function field(object, name, next, depth) {
+    if (swr.kindOf(object)) return { swr: { hook: object, name } };
     if (!ts.isObjectLiteralExpression(object)) return null;
     for (const p of [...object.properties].reverse()) {
       if (ts.isSpreadAssignment(p)) {

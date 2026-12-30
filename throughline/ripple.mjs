@@ -24,6 +24,8 @@ const ONE_ITEM = /^(find|findLast|at|pop|shift|get|first|unique)$/;
 const GIVES_ITEMS = /^(map|forEach|filter|find|findIndex|findLast|findLastIndex|some|every|flatMap|sort|toSorted)$/;
 const FLATTENS = /^(join|toString|includes|indexOf)$/;
 const ADDS_ITEM = /^(push|unshift|add|set)$/;
+// Options of a library's hook that are functions giving the hook its data, as in `useQuery({ queryFn })`.
+const GIVES_DATA = /fn$|fetcher|select|initial|default/i;
 const HANDS_BACK =
   /^(useCallback|memo|forwardRef|cache|useEffectEvent|useDeferredValue|freeze|structuredClone|stringify|parse|resolve|json|from|query|internalQuery|mutation|internalMutation|action|internalAction)$/;
 const RUNS_ONLY = /^(useEffect|useLayoutEffect|forEach|setTimeout|setInterval|describe|it|test)$/;
@@ -33,7 +35,7 @@ const READS_ONE = /^(get|findUnique(OrThrow)?|findFirst(OrThrow)?|findOne|findBy
 
 export function openRipple(ts, code, facts, known) {
   const { service, program, checker, label, imported, functionName, siteOf, isOurs, isMade, nodeAt, callAt } = code;
-  const { drizzle } = facts;
+  const { drizzle, swr } = facts;
   const Kind = ts.SyntaxKind;
   const convexCalls = new Map(); // "convex/goals.ts#create" -> its uses
   for (const [use, target] of code.convexRefs()) convexCalls.set(target, [...(convexCalls.get(target) || []), use]);
@@ -207,10 +209,33 @@ export function openRipple(ts, code, facts, known) {
     for (const link of facts.links) {
       if (link.handler.file !== owner || link.handler.name !== label(name)) continue;
       const call = callAt(link.site);
-      const result = path[0] === "!" ? path : take(path, "()");
+      // A route is a function, so what changed in it is its answer, also when a library's wrapper hides that.
+      const result = path[0] === "!" ? path : take(path, "()") || path;
       const doubt = link.confidence === "likely" ? { ...item, confidence: "likely" } : item;
-      if (call && result) reach(call, call, result, doubt, link.reason);
+      if (link.by === "swr") {
+        const { hook, calls } = hookOf(link, call);
+        if (hook && result) reach(hook, hook, loadedInto(hook, result), { ...doubt, calls }, link.reason);
+      } else if (call && result) reach(call, call, result, doubt, link.reason);
     }
+  }
+
+  // The hook a link goes through, and the calls from the place that gives the address down to it.
+  function hookOf(link, call) {
+    const hook = callAt(link.hook);
+    let calls = [];
+    for (const place of link.via) {
+      if (!call || call === hook) break;
+      const { fn } = known.target(call.expression);
+      calls = (fn && enter(calls, call, fn)) || calls;
+      call = callAt(place);
+    }
+    return { hook, calls };
+  }
+
+  // Where a hook puts an answer: in `data`, or in `error` when what changed is whether there is an answer at all.
+  function loadedInto(hook, path) {
+    if (path[0] === "!") return ["error"];
+    return swr.kindOf(hook) === "useSWRInfinite" ? ["data", "[]", ...path] : ["data", ...path];
   }
 
   // A field or method found by its name: `x.field`, `{ field: 1 }`, `<Card field={1} />` or `{ field } = x`.
@@ -695,6 +720,34 @@ export function openRipple(ts, code, facts, known) {
     return {};
   }
 
+  // SWR: `useSWR(key, fetcher, options)`, and the calls that put something else in its place.
+  function onLoading(call, i, path) {
+    const kind = swr.kindOf(call);
+    const given = path[0] === "()" ? path.slice(1) : path;
+    if (kind && kind !== "mutate") {
+      if (!/^(preload|useSWR(Infinite|Immutable|Mutation)?)$/.test(kind)) return { path };
+      if (i === 0) return path.length ? { isNothing: true } : { text: "decides what is loaded" };
+      const isFetcher = !ts.isObjectLiteralExpression(ts.skipOuterExpressions(call.arguments[i]));
+      if (i === 1 && isFetcher) return { path: path.length ? loadedInto(call, given) : ["data"] };
+      if (path[0] === "fallbackData") return { path: ["data", ...path.slice(1)] };
+      return path.length ? { isNothing: true } : { text: "decides how data is loaded" };
+    }
+    const asked = known.loadedBy(call);
+    if (!asked) return null;
+    if (asked.kind === "trigger") {
+      const read = i === 0 ? swr.linksOf(asked.hooks[0]).flatMap(bodyOf) : [];
+      return { text: "is sent with this request", follow: read.map((n) => ({ call: n, path, calls: [] })) };
+    }
+    if (asked.kind === "setSize") return { text: "decides how much is loaded" };
+    if (asked.isAll && i === 0) return path.length ? { isNothing: true } : { text: "decides what is loaded again" };
+    if (i > (asked.isAll ? 1 : 0)) return { isNothing: true };
+    if (path[0] === "!") return { isNothing: true };
+    return {
+      text: "is put in place of what was loaded",
+      follow: asked.hooks.map((hook) => ({ call: hook, path: ["data", ...given], calls: [], unsure: !asked.isSure })),
+    };
+  }
+
   // `cn(value)`, `save(value)`: what follows from argument number *i* of a call having changed.
   function onArgument(call, i, path, calls) {
     const name = calledText(call);
@@ -718,6 +771,9 @@ export function openRipple(ts, code, facts, known) {
     if (name === "useMemo") return path[0] === "!" ? { isNothing: true } : { path: take(path, "()") || [] };
     if (name === "useContext" || name === "use")
       return path[0] === "{context}" ? { path: path.slice(1) } : path.length ? { isNothing: true } : { path };
+
+    const loading = onLoading(call, i, path);
+    if (loading) return loading;
 
     // Stored.
     const query = drizzle.queryOf(call);
@@ -828,6 +884,10 @@ export function openRipple(ts, code, facts, known) {
         return path[1] === "#0" ? { path: [] } : { path: ["[]", ...path.slice(2)] };
       if (path.length) return { path };
     }
+    // `useChat({ onFinish: () => ... })`: the library runs this in its own time, and what it gives does not come back.
+    const runs = path.indexOf("()");
+    if (runs > 0 && /^use[A-Z]/.test(name) && !GIVES_DATA.test(path[runs - 1]))
+      return { text: `is used in ${path[runs - 1]}, which ${name} runs` };
     if (HANDS_BACK.test(name)) {
       return i === 0 ? { path } : { isNothing: true };
     }
@@ -960,9 +1020,31 @@ export function openRipple(ts, code, facts, known) {
       return done(`is shared through ${label(context)}`, [{ name: context, path: ["{context}", ...path], calls: [] }], {
         isCarried: path.length > 0,
       });
+    if (name === "value" && swr.isConfig(tag)) return onConfig(path, done);
     if (/^[a-z]/.test(tag.getText())) return done(path[0] === "!" ? "runs from here" : "is used on screen");
     const component = componentOf(tag);
     return done(`is passed to ${tag.getText()}`, component ? propsOf(component, [name, ...path]) : []);
+  }
+
+  // `<SWRConfig value={{ fetcher, fallback: { "/api/user": user } }}>` is for every hook inside it.
+  function onConfig(path, done) {
+    const [part, key, ...rest] = path;
+    if (part === "fallback" && key) {
+      const hooks = swr.hooksWithText(key);
+      const follow = hooks.map((call) => ({
+        call,
+        path: ["data", ...rest],
+        calls: [],
+        why: `starts with this ${key}`,
+      }));
+      return done(`is what the screen shows until ${key} is loaded`, follow);
+    }
+    if (part !== "fetcher") return done("decides how data is loaded");
+    const given = key === "()" ? rest : path.slice(1);
+    const follow = swr
+      .ownFetchers()
+      .map((call) => ({ call, path: loadedInto(call, given), calls: [], why: "is loaded with this fetcher" }));
+    return done("loads the data of every hook without its own fetcher", follow);
   }
 
   function propsOf(component, path) {
@@ -1101,7 +1183,7 @@ export function openRipple(ts, code, facts, known) {
   }
 
   function isSent(call) {
-    if (known.links(call) || known.refIn(call.arguments)) return true;
+    if (known.links(call) || known.refIn(call.arguments) || /^useSWR/.test(swr.kindOf(call))) return true;
     const { convex, action } = known.target(call.expression);
     return Boolean(convex || (action && known.isInBrowser(call)));
   }

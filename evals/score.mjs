@@ -47,7 +47,7 @@ if (answers("actions").length)
 if (answers("swr").length)
   compare("swr", [
     ...facts.links.filter((x) => x.by === "swr").map((x) => `loads ${at(x.site)} ${x.handler.name} ${x.handler.file}`),
-    ...(facts.reloads || []).map((x) => `again ${at(x.site)} ${x.handler.name} ${x.handler.file}`),
+    ...engine.reloads().map((x) => `again ${at(x.site)} ${x.handler.name} ${x.handler.file}`),
   ]);
 const broken = answers("links")
   .filter((row) => row.endsWith(" GAP"))

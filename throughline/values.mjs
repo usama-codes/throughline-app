@@ -10,7 +10,7 @@ export const UNKNOWN = { id: "?" };
 export function openValues(ts, checker) {
   const params = new Map(); // so that one parameter is always the same object
   const assigned = new Map(); // source file -> [{ symbol, node }], every `name = ...` in it
-  return { text, options, argument, fill };
+  return { text, options, argument, address, fill, through };
 
   // The strings *n* can evaluate to.
   function text(n, seen = []) {
@@ -36,6 +36,9 @@ export function openValues(ts, checker) {
     if (n.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(n) && n.text === "undefined")) return [[]];
     if (ts.isConditionalExpression(n)) return either([options(n.whenTrue, seen), options(n.whenFalse, seen)]);
     if (ts.isBinaryExpression(n) && isFallback(n)) return either([options(n.left, seen), options(n.right, seen)]);
+    // `...(headers && { headers })` adds nothing when the left side is empty.
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
+      return either([[[]], options(n.right, seen)]);
     if (ts.isObjectLiteralExpression(n)) {
       const pieces = [];
       for (const p of n.properties) {
@@ -48,16 +51,62 @@ export function openValues(ts, checker) {
     return named(n, seen, options, true);
   }
 
-  // What *call* passes for *param*, or that parameter's default.
-  function argument(call, param) {
+  // What a call with these arguments passes for *param*, or that parameter's default. Nothing at all when the types rule
+  // it out: a function that takes "/api/items" or ["/api/items", id] uses the first item only when it is given a list.
+  function argument(args, param) {
     const read = param.options ? options : text;
-    const given = call.arguments.slice(0, param.index + 1);
+    const given = args.slice(0, param.index + 1);
     if (given.some(ts.isSpreadElement)) return [[UNKNOWN]];
-    return read(given[param.index] || param.node.initializer);
+    const whole = given[param.index];
+    if (whole && !param.options && (param.part === null ? isListLike(whole) : isText(whole))) return [];
+    if (param.part === null) return read(whole || param.node.initializer);
+    return whole ? partOf(whole, param.part, read) : [[UNKNOWN]];
+  }
+
+  // The address in the key of a hook: the key itself, or its first item.
+  function address(key) {
+    return isListLike(key) ? partOf(key, 0, text) : text(key);
+  }
+
+  function isListLike(n) {
+    const type = checker.getNonNullableType(checker.getTypeAtLocation(n));
+    return checker.isArrayType(type) || checker.isTupleType(type);
+  }
+
+  function isText(n) {
+    return Boolean(checker.getNonNullableType(checker.getTypeAtLocation(n)).flags & ts.TypeFlags.StringLike);
+  }
+
+  // *values* found inside functions, with what *calls* give those functions filled in. The innermost call comes first.
+  function through(values, calls = []) {
+    for (const { fn, args } of calls) {
+      values = values.flatMap((value) => {
+        let choices = [new Map()];
+        for (const p of new Set(value.filter((part) => part.fn === fn)))
+          choices = choices.flatMap((given) => argument(args, p).map((v) => new Map([...given, [p, v]])));
+        return choices.map((given) => fill(value, given, true));
+      });
+    }
+    return values;
+  }
+
+  // `url` of `{ url: "/api/items" }`, or the first item of `["/api/items", id]`.
+  function partOf(n, part, read) {
+    n = ts.skipOuterExpressions(n);
+    if (ts.isArrayLiteralExpression(n)) {
+      const item = n.elements[part];
+      return item && !n.elements.slice(0, part + 1).some(ts.isSpreadElement) ? read(item) : [[UNKNOWN]];
+    }
+    if (!ts.isObjectLiteralExpression(n) || n.properties.some(ts.isSpreadAssignment)) return [[UNKNOWN]];
+    const p = n.properties.find((p) => p.name?.getText().replace(/["']/g, "") === part);
+    if (p && ts.isPropertyAssignment(p)) return read(p.initializer);
+    return p && ts.isShorthandPropertyAssignment(p) ? named(p.name, [], read, read === options) : [[UNKNOWN]];
   }
 
   // The value behind a variable, a parameter or a field of a constant object.
   function named(n, seen, read, isOptions) {
+    const item = ts.isElementAccessExpression(n) && itemOfParameter(n);
+    if (item) return [[paramOf(item.parameter, isOptions, item.index)]];
     if (!ts.isIdentifier(n) && !ts.isPropertyAccessExpression(n)) return [[UNKNOWN]];
     const isShort = ts.isShorthandPropertyAssignment(n.parent) && n.parent.name === n;
     let symbol = isShort
@@ -69,6 +118,12 @@ export function openValues(ts, checker) {
     seen = [...seen, symbol];
     if (ts.isPropertyAssignment(d)) return read(d.initializer, seen);
     if (!ts.isIdentifier(n) || !ts.isIdentifier(d.name || d)) return [[UNKNOWN]];
+    const holder = ts.isBindingElement(d) && !d.dotDotDotToken && !d.initializer && parameterOf(d.parent.parent);
+    if (holder) {
+      const isList = ts.isArrayBindingPattern(d.parent);
+      const part = isList ? d.parent.elements.indexOf(d) : (d.propertyName || d.name).getText().replace(/["']/g, "");
+      return reassigned([[paramOf(holder, isOptions, part)]], symbol, seen, isOptions);
+    }
     if (ts.isParameter(d) && !d.dotDotDotToken) return reassigned([[paramOf(d, isOptions)]], symbol, seen, isOptions);
     if (
       ts.isVariableDeclaration(d) &&
@@ -80,10 +135,26 @@ export function openValues(ts, checker) {
     return [[UNKNOWN]];
   }
 
-  function paramOf(node, isOptions) {
-    const id = `${node.getSourceFile().fileName}:${node.pos}:${isOptions}`;
+  // The parameter that is taken apart: `([url]) => ...`, or `const [url] = key` for the parameter `key`.
+  function parameterOf(taken) {
+    if (ts.isParameter(taken)) return taken;
+    const from = ts.isVariableDeclaration(taken) && taken.initializer && ts.skipOuterExpressions(taken.initializer);
+    const d = from && ts.isIdentifier(from) && checker.getSymbolAtLocation(from)?.valueDeclaration;
+    return d && ts.isParameter(d) && ts.isIdentifier(d.name) && !d.dotDotDotToken ? d : null;
+  }
+
+  // `key[0]`, where `key` is a parameter.
+  function itemOfParameter(n) {
+    if (!ts.isIdentifier(n.expression) || !ts.isNumericLiteral(n.argumentExpression)) return null;
+    const parameter = checker.getSymbolAtLocation(n.expression)?.valueDeclaration;
+    return parameter && ts.isParameter(parameter) ? { parameter, index: Number(n.argumentExpression.text) } : null;
+  }
+
+  // *part*: the item or field of the parameter that is used, or null for all of it.
+  function paramOf(node, isOptions, part = null) {
+    const id = `${node.getSourceFile().fileName}:${node.pos}:${isOptions}:${part}`;
     const index = node.parent.parameters.indexOf(node);
-    if (!params.has(id)) params.set(id, { id, node, index, fn: node.parent, options: isOptions });
+    if (!params.has(id)) params.set(id, { id, node, index, part, fn: node.parent, options: isOptions });
     return params.get(id);
   }
 

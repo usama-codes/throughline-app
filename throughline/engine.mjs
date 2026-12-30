@@ -13,7 +13,9 @@ import { projectsOf } from "./projects.mjs";
 import { openReading } from "./reading.mjs";
 import { openRepo } from "./repo.mjs";
 import { openRipple } from "./ripple.mjs";
+import { openSwr, swrTypes } from "./swr.mjs";
 import { openTrace } from "./trace.mjs";
+import { openValues } from "./values.mjs";
 
 // *files*: path -> text for the repo. *libs*: the declaration files that come with TypeScript. *packages*: types of
 // packages the repo uses, since a repo is read without its node_modules.
@@ -23,7 +25,7 @@ export function openEngine(ts, files, libs, packages = {}) {
   const { folderOf, texts, dependsOn } = readPackages(own);
   const sys = memorySystem(
     ts,
-    { ...packages, ...drizzleTypes(own), ...own, ...texts, ...prisma.types },
+    { ...packages, ...drizzleTypes(own), ...swrTypes(own), ...own, ...texts, ...prisma.types },
     libs,
     folderOf,
   );
@@ -64,6 +66,12 @@ export function openEngine(ts, files, libs, packages = {}) {
       unique(
         projects.map((project) => project.trace.serverCalls()),
         (x) => [x.action.file, x.action.name],
+      ),
+    // Every `mutate()` of SWR, with each route it asks again.
+    reloads: () =>
+      unique(
+        projects.map((project) => project.trace.reloads()),
+        (x) => [x.handler.file, x.handler.name],
       ),
     // Each source file with the pages that show it.
     pages: () => mergedPages(projects.flatMap((project) => project.trace.pages())),
@@ -123,7 +131,10 @@ export const needsConvex = (files) =>
   Object.entries(files).some(([file, text]) => /(^|\/)package\.json$/.test(file) && /"convex"\s*:/.test(text));
 
 function gatherFacts(ts, code, routes, prismaModels) {
-  const { links, gaps } = linkFetches(ts, code, routes);
+  const values = openValues(ts, code.checker);
+  const swr = openSwr(ts, code, values);
+  const { links, gaps } = linkFetches(ts, code, routes, values, swr);
+  swr.learn(links);
   const others = findDatabaseSteps(ts, code, prismaModels);
   const drizzle = openDrizzle(ts, code);
   const unresolved = [...others.unresolved, ...drizzle.unresolved];
@@ -142,6 +153,7 @@ function gatherFacts(ts, code, routes, prismaModels) {
     links,
     database,
     drizzle,
+    swr,
     gaps: [...gaps, ...unresolved.map(({ file, line, op, reason }) => ({ site: { file, line }, op, reason }))],
   };
 }

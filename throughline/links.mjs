@@ -5,10 +5,10 @@
 // A call that cannot be linked is reported as a gap.
 
 import { basename, dirname } from "./paths.mjs";
-import { UNKNOWN, openValues } from "./values.mjs";
+import { UNKNOWN } from "./values.mjs";
 
 const ROUTE_FILE = /^((?:.*?\/)??)(?:src\/)?app\/((?:.*\/)?)route\.(?:ts|js|tsx|jsx)$/;
-const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[jt]sx?$/;
+export const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[jt]sx?$/;
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const FETCH = /^(window\.|globalThis\.)?fetch$/;
 const KEEPS_FUNCTION = /^(React\.)?(useCallback|cache|useEffectEvent)$/;
@@ -48,21 +48,47 @@ function exportedNames(ts, source) {
 }
 
 // The links from fetch calls to route handlers, and the calls left unlinked.
-export function linkFetches(ts, code, routes) {
-  const { service, checker, functionName, siteOf, nodeAt } = code;
-  const values = openValues(ts, checker);
+export function linkFetches(ts, code, routes, values, swr) {
+  const { service, functionName, siteOf, nodeAt } = code;
   const callersOf = new Map(); // function -> the calls to it
   const links = new Map();
   const gaps = new Map();
-  for (const request of requests()) {
-    const outcome = resolve(request);
+  for (const request of requests()) keep(resolve(request));
+  for (const request of byKeyOnly()) {
+    const { links, gaps } = resolve(request);
+    keep({ links, gaps: gaps.filter((gap) => !gap.isUnreadable) });
+  }
+  return { links: [...links.values()], gaps: [...gaps.values()] };
+
+  function keep(outcome) {
     for (const link of outcome.links) {
       const key = JSON.stringify([link.handler, link.site.file, link.site.line]);
       if (!links.has(key) || link.confidence === "likely") links.set(key, link);
     }
     for (const gap of outcome.gaps) gaps.set(`${gap.site.file}:${gap.site.line}:${gap.reason}`, gap);
   }
-  return { links: [...links.values()], gaps: [...gaps.values()] };
+
+  // SWR hooks whose fetcher sends its request in a way that is not read here, such as axios. The key is still the
+  // address by habit, so it is matched to the routes on its own.
+  function byKeyOnly() {
+    const isLinked = (fn) => {
+      const { file, line } = siteOf(fn);
+      const last = fn.getSourceFile().getLineAndCharacterOfPosition(fn.end).line + 1;
+      const isInside = (at) => at.file === file && at.line >= line && at.line <= last;
+      return [...links.values(), ...gaps.values()].some((x) => isInside(x.site) || x.via?.some(isInside));
+    };
+    return swr.hooks().flatMap((hook) => {
+      const at = placeOf(hook.expression);
+      if ([...links.values()].some((link) => link.hook?.file === at.file && link.hook.line === at.line)) return [];
+      const fn = swr.fetchedBy(hook);
+      if (!swr.fetcherOf(hook) || (fn && isLinked(fn))) return [];
+      return swr.keysOf(hook.arguments[0]).flatMap(({ key, calls }) =>
+        values.through(values.address(key), calls).map((url) => {
+          return { at: hook.expression, url, method: ["GET"], via: [], passed: [], hook, key: url, isByKey: true };
+        }),
+      );
+    });
+  }
 
   // A request is a network call as seen from one function; `via` lists the wrapper lines it goes through and `passed`
   // the functions already stepped out of.
@@ -92,12 +118,17 @@ export function linkFetches(ts, code, routes) {
     const { fn } = params.reduce((a, b) => (b.fn.pos > a.fn.pos ? b : a));
     const own = params.filter((p) => p.fn === fn);
     const name = nameOf(fn);
-    if (!name) return resolve(filled(request, new Map(own.map((p) => [p, [UNKNOWN]]))));
+    if (!name && !swr.loadedWith(fn).length) return resolve(filled(request, new Map(own.map((p) => [p, [UNKNOWN]]))));
     const outcomes = request.passed.includes(fn) ? [] : fromCallers(request, fn, name, own).map(resolve);
+    // Every caller passes something of another type, so this request is never made.
+    if (!outcomes.length && !request.passed.includes(fn) && callers(fn, name).length) return { links: [], gaps: [] };
     if (!outcomes.length) {
       return here.links.length
         ? here
-        : { links: [], gaps: [gap(request, `no call to ${name.text} was found, so its address is unknown`)] };
+        : {
+            links: [],
+            gaps: [gap(request, `no call to ${name?.text || "the function"} was found, so its address is unknown`)],
+          };
     }
     const [links, gaps] = [outcomes.flatMap((o) => o.links), outcomes.flatMap((o) => o.gaps)];
     const isSettled = here.links.length && !gaps.length && handlersIn(links) === handlersIn(here.links);
@@ -110,12 +141,14 @@ export function linkFetches(ts, code, routes) {
 
   function fromCallers(request, fn, name, params) {
     const found = [];
-    for (const { call, at } of callers(fn, name)) {
+    for (const { args, at, hook, calls } of callers(fn, name)) {
       let choices = [new Map()];
       for (const p of params) {
-        choices = choices.flatMap((given) => values.argument(call, p).map((value) => new Map([...given, [p, value]])));
+        const passed = values.through(values.argument(args, p), calls);
+        choices = choices.flatMap((given) => passed.map((value) => new Map([...given, [p, value]])));
       }
       const outer = { ...request, at, via: [placeOf(request.at), ...request.via], passed: [...request.passed, fn] };
+      if (hook) Object.assign(outer, { hook, key: values.through(values.text(args[0]), calls)[0] });
       for (const given of choices) found.push(filled(outer, given));
     }
     return found;
@@ -126,22 +159,31 @@ export function linkFetches(ts, code, routes) {
       ...request,
       url: values.fill(request.url, given, true),
       method: values.fill(request.method, given, false),
+      key: request.key && values.fill(request.key, given, true),
     };
   }
 
+  // The calls that run *fn*. A SWR hook runs its fetcher with the key.
   function callers(fn, name) {
     if (callersOf.has(fn)) return callersOf.get(fn);
-    const found = [];
+    const found = swr
+      .loadedWith(fn)
+      .flatMap((hook) =>
+        swr
+          .keysOf(hook.arguments[0])
+          .map(({ key, calls }) => ({ args: swr.argumentsFor(key, fn), at: hook.expression, hook, calls })),
+      );
+    callersOf.set(fn, found);
+    if (!name) return found;
     for (const { references } of service.findReferences(name.getSourceFile().fileName, name.getStart()) || []) {
       for (const { fileName, textSpan } of references) {
         const at = nodeAt(fileName, textSpan.start);
         if (!at || TEST_FILE.test(siteOf(at).file) || ts.findAncestor(at, (n) => n === fn)) continue;
         const callee = ts.isPropertyAccessExpression(at.parent) && at.parent.name === at ? at.parent : at;
         if (ts.isCallExpression(callee.parent) && callee.parent.expression === callee)
-          found.push({ call: callee.parent, at });
+          found.push({ args: [...callee.parent.arguments], at });
       }
     }
-    callersOf.set(fn, found);
     return found;
   }
 
@@ -169,15 +211,19 @@ export function linkFetches(ts, code, routes) {
     const address = parts.join("").split(/[?#]/)[0];
     const none = { links: [], gaps: [] };
     if (/^([a-zA-Z][\w+.-]*:|\/\/)/.test(address)) return none;
-    if (!address.startsWith("/")) return { ...none, gaps: [gap(request, "the address cannot be read from the code")] };
+    if (!address.startsWith("/"))
+      return { ...none, gaps: [{ ...gap(request, "the address cannot be read from the code"), isUnreadable: true }] };
     const segments = address.split("/").filter(Boolean);
     const shown = "/" + segments.map((s) => s.replaceAll(HOLE, "{…}")).join("/");
     if (segments.some((s) => s.includes(HOLE) && s !== HOLE)) doubts.push("part of the address is unknown");
 
-    const fitting = candidates(siteOf(request.at).file, segments);
+    const { fitting, neighbours } = candidates(siteOf(request.at).file, segments);
     if (!fitting.length) return { ...none, gaps: [gap(request, `no route matches ${shown}`)] };
     if (fitting.length > 1) doubts.push(`${fitting.length} routes could match`);
+    if (neighbours.length) doubts.push(`the unknown part could also be ${neighbours.join(" or ")}`);
     if (fitting.some((r) => r.isRewritten)) doubts.push("next.config changes addresses");
+
+    if (request.isByKey) doubts.push("only the key was read, not how its data is loaded");
 
     const written = request.method.filter((part) => typeof part === "string");
     if (request.method.length && typeof request.method.at(-1) !== "string") {
@@ -195,24 +241,37 @@ export function linkFetches(ts, code, routes) {
           confidence: doubts.length ? "likely" : "proven",
           reason: reason + (doubts.length ? `, but ${doubts.join(" and ")}` : ""),
           via: request.via,
+          ...(request.hook && { by: "swr", hook: placeOf(request.hook.expression), key: request.key.map(known) }),
         });
       }
     }
     return links.length ? { links, gaps: [] } : { links, gaps: [gap(request, `${shown} has no ${method} handler`)] };
   }
 
-  // The routes Next.js could pick: a fixed name beats [id], which beats [...rest].
+  // The routes Next.js could pick: a fixed name beats [id], which beats [...rest]. An unknown part is taken to be an id
+  // when a route wants one there: `/api/goals/${x}` is goals/[id], not its neighbour goals/count. For the same reason
+  // `count${x}` is count with a query after it. *neighbours*: the names passed over for an id.
   function candidates(caller, segments) {
     const apps = routes.map((r) => r.app).filter((app) => caller.startsWith(app));
     const app = apps.sort((a, b) => b.length - a.length)[0];
+    const neighbours = new Set();
     let fitting = routes.filter((r) => (app === undefined || r.app === app) && fits(r.segments, segments));
     segments.forEach((segment, i) => {
       const fixed = fitting.filter((r) => rank(r, i) === 0);
       const best = Math.min(...fitting.map((r) => rank(r, i)).filter(Boolean));
       const open = fitting.filter((r) => rank(r, i) === best);
-      fitting = fixed.length && !segment.includes(HOLE) ? fixed : [...fixed, ...open];
+      const named = fixed.filter((r) => segment === r.segments[i] + HOLE);
+      if (!segment.includes(HOLE)) fitting = fixed.length ? fixed : open;
+      else if (segment === HOLE && open.length) {
+        for (const r of fixed) neighbours.add(r.segments[i]);
+        fitting = open;
+      } else fitting = named.length ? named : [...fixed, ...open];
     });
-    return fitting;
+    return { fitting, neighbours: [...neighbours] };
+  }
+
+  function known(part) {
+    return typeof part === "string" ? part : UNKNOWN;
   }
 
   function placeOf(n) {

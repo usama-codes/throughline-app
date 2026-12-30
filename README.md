@@ -53,7 +53,7 @@ about a whole repo uses two. Everyone shares one daily allowance; when it runs o
 Your browser                                              Server (api/ask.mjs)
   Codeflow's page   reads the repo
   Web worker        TypeScript itself, run on the repo      holds the Gemini key
-    links             fetch("/api/x") -> its route.ts       writes the prompts
+    links             fetch, useSWR -> the route.ts         writes the prompts
     database          code -> the table it uses             checks every quote
     trace, ripple     follow values and calls
   Map and panel     <- plain-English questions only ->
@@ -74,8 +74,11 @@ Answer keys were written from the source first, then compared with what the tool
 | Code to its database table | raqam-ai (Convex), lost-and-found-app (Mongoose) | 258 of 258, none invented |
 | Code to its database table, Prisma | taxonomy, umami | 227 of 227, none invented |
 | Code to its database table, Drizzle | saas-starter, next-saas-stripe-starter, Vercel's chatbot, morphic | 166 of 166, none invented |
-| Drizzle: Trace, steps found | 10 requests in three of these | 53 of 53, and 1 extra |
-| Drizzle: Ripple, places found | 9 lines in the same three | 44 of 49, and 164 extra |
+| Drizzle: Trace, steps found | 10 requests in three of these | 53 of 53, and 10 extra |
+| Drizzle: Ripple, places found | 9 lines in the same three | 47 of 49, and 167 extra |
+| SWR: data a screen loads, or loads again | 186 places in saas-starter, Vercel's chatbot and Dub | 175 of 186, none invented |
+| SWR: Trace, steps found | 6 requests in the first two | 28 of 28, none extra |
+| SWR: Ripple, places found | 8 lines in all three | 76 of 76, and 53 extra |
 | Server actions: where the browser runs one | 63 places in a Trello clone, saas-starter and Dub | 63 of 63, none invented |
 | Server actions: Trace, steps found | 11 requests in the Trello clone and Dub | 52 of 52, none extra |
 | Server actions: Ripple, places found | 7 lines in all three | 30 of 31, and 36 extra |
@@ -95,7 +98,9 @@ Answer keys were written from the source first, then compared with what the tool
 no outsider has checked them. The network, Convex and Mongoose scores are from after their first mistakes were fixed; the
 Prisma one is from its first run; the monorepo ones, and Ripple through server actions, are from after the mistakes they
 showed were fixed. For Drizzle, the first run found 163 of 166 tables, all 53 steps and 41 of 49 ripple places. Trace and
-Ripple have tests for Prisma but no scored answers yet. Expect less on a new repo.
+Ripple have tests for Prisma but no scored answers yet. The SWR rows are from after fixes too, and one wrong answer in the
+key was removed. Expect less on a new repo: SWR support found 3 links in inbox-zero at first, and 98 of 100 after
+[what it showed was fixed](docs/decisions/0008-swr-hooks-as-calls-to-the-fetcher.md).
 Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
@@ -110,7 +115,8 @@ npm test
 - For Prisma and Drizzle, SQL written as text is not read, and tables reached only through `include`, `with` or a nested
   write are not listed. What a sign-in library does with the database is not seen either.
 - A monorepo with many apps can be too big for the browser's memory. openstatus (3,877 files, 53 projects) is.
-- `fetch`, Convex calls and server actions are followed across the network, not axios or tRPC.
+- `fetch`, SWR hooks, Convex calls and server actions are followed across the network, not React Query, tRPC, or axios
+  outside a SWR hook. Routes in the older `pages/api` folder are not read.
 - For server actions, what is typed into a form field is not followed to the `formData.get("title")` that reads it.
 - In a monorepo, a package is followed to its source, but not to files that are only made by a build.
 - Large repos are slow: Dub (2,320 files) takes about a minute and a half to open by name, and 1 GB of memory.

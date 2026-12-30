@@ -87,13 +87,11 @@ test("A value in the address fills a dynamic segment", () => {
   assert.deepEqual(repo.links(), [[PAGE, "items/[id]/route.ts GET", "proven"]]);
 });
 
-test("A value that could match two routes is only likely", () => {
+test("An unknown value is taken to be an id, and is only likely when it could be the name of a route", () => {
   const repo = new Repo();
   repo.route(ITEM).route("src/app/api/items/mine/route.ts").page("fetch(`/api/items/${props.id}`);");
-  assert.deepEqual(repo.links(), [
-    [PAGE, "items/[id]/route.ts GET", "likely"],
-    [PAGE, "items/mine/route.ts GET", "likely"],
-  ]);
+  assert.deepEqual(repo.links(), [[PAGE, "items/[id]/route.ts GET", "likely"]]);
+  assert.match(repo.engine().facts().links[0].reason, /the unknown part could also be mine/);
 });
 
 test("A fixed route beats a dynamic one", () => {
