@@ -272,6 +272,12 @@ export function openTrace(ts, sys, code, facts) {
       }
       return add(convexStep(known.ref, at, /^run(After|At)$/.test(text) ? [...when, "later, on a schedule"] : when));
     }
+    const gap = gaps.get(`${at.file}:${at.line}`);
+    if (facts.drizzle.queryOf(n) || facts.drizzle.isClient(n)) {
+      // Only the call that names a table is a step; the rest of the query says more about it.
+      if (gap?.op === text) add(step("gap", "Not followed: " + gap.reason, at, { when }));
+      return;
+    }
     if (callee.convex) return add(convexStep(callee.convex, at, when));
     if (isRequest) {
       for (const t of either) if (t.action) add(serverStep(t.action, name || n, [...when, ...t.when]));
@@ -289,7 +295,6 @@ export function openTrace(ts, sys, code, facts) {
       });
       return add(into(callee.fn, `${text || nameOf(callee.fn)} runs`, name || n, when, given, callee.sure));
     }
-    const gap = gaps.get(`${at.file}:${at.line}`);
     if (gap) return add(step("gap", "Not followed: " + gap.reason, at, { when }));
     if (/^run(Query|Mutation|Action)$/.test(text)) {
       return add(step("gap", "Runs a Convex function whose name cannot be read from the code", at, { when }));

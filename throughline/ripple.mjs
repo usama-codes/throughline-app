@@ -33,6 +33,7 @@ const READS_ONE = /^(get|findUnique(OrThrow)?|findFirst(OrThrow)?|findOne|findBy
 
 export function openRipple(ts, code, facts, known) {
   const { service, program, checker, label, imported, functionName, siteOf, isOurs, isMade, nodeAt, callAt } = code;
+  const { drizzle } = facts;
   const Kind = ts.SyntaxKind;
   const convexCalls = new Map(); // "convex/goals.ts#create" -> its uses
   for (const [use, target] of code.convexRefs()) convexCalls.set(target, [...(convexCalls.get(target) || []), use]);
@@ -56,7 +57,10 @@ export function openRipple(ts, code, facts, known) {
       else spread(queue.shift());
     }
     const sorted = [...effects.values()].sort((a, b) => a.distance - b.distance);
-    const targets = names.length ? names.map(label) : node ? [node.getText().split("\n")[0].trim()] : [];
+    const written = node && node.getSourceFile().text.split("\n")[line - 1].trim();
+    // A line such as `.set({ name })` is in the middle of the call it belongs to.
+    const shown = node && (/^\??\./.test(written) ? written : node.getText().split("\n")[0].trim());
+    const targets = names.length ? names.map(label) : node ? [shown] : [];
     return { targets, effects: sorted, complete };
   }
 
@@ -73,6 +77,8 @@ export function openRipple(ts, code, facts, known) {
     if (ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isEnumMember(n))
       return { names: [n.name], node: null, starts: [{ member: n.name, path: [], setters: true }] };
     if (ts.isPropertyAssignment(n) && tableOfField(n.name))
+      return { names: [n.name], node: n, starts: [{ member: n.name, path: [], setters: true }] };
+    if (ts.isPropertyAssignment(n) && drizzle.isColumn(n))
       return { names: [n.name], node: n, starts: [{ member: n.name, path: [], setters: true }] };
     if (ts.isPropertyAssignment(n) && modelOfField(n))
       return { names: [n.name], node: n, starts: [{ table: modelOfField(n), path: [label(n.name)] }] };
@@ -112,13 +118,25 @@ export function openRipple(ts, code, facts, known) {
       const inner = ts.isAwaitExpression(n.expression) ? n.expression.expression : n.expression;
       if (isAssignment(inner)) return climb(inner.right, [], [], true).follow;
       const args = ts.isCallExpression(inner) ? [...inner.arguments] : [];
-      const given = args.filter((a) => !ts.isFunctionLike(a)).flatMap((a) => climb(a, [], [], true).follow);
+      const given = drizzle.queryOf(inner)
+        ? saved(inner)
+        : args.filter((a) => !ts.isFunctionLike(a)).flatMap((a) => climb(a, [], [], true).follow);
       return [...given, ...behaviour(n)];
     }
     if (ts.isReturnStatement(n)) return n.expression ? climb(n.expression, [], [], true).follow : behaviour(n);
     if (ts.isIfStatement(n)) return [...climb(n.expression, [], [], true).follow, ...behaviour(n)];
     if (ts.isStatement(n)) return behaviour(n);
+    if (drizzle.queryOf(n)) return [...saved(n), ...climb(n, [], [], true).follow];
     return climb(n, [], [], true).follow;
+  }
+
+  // Every field written in one call of a query, such as `.set({ name, email })`.
+  function saved(call) {
+    const rows = call.arguments.flatMap((a) => (ts.isArrayLiteralExpression(a) ? [...a.elements] : [a]));
+    const fields = rows.flatMap((row) => (ts.isObjectLiteralExpression(row) ? [...row.properties] : []));
+    return fields
+      .map((p) => (ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : null))
+      .flatMap((value) => (value ? climb(value, [], [], true).follow : []));
   }
 
   function isDeclaration(n) {
@@ -169,7 +187,9 @@ export function openRipple(ts, code, facts, known) {
   function spread(item) {
     const { path, setters } = item;
     if (item.table)
-      return tableReads(item.table).forEach((read) => reach(read.call, read.call, [...read.path, ...path], item));
+      return tableReads(item.table).forEach((read) =>
+        read.pathsOf(path).forEach((inner) => reach(read.call, read.call, inner, item)),
+      );
     if (item.call) return reach(item.call, item.call, path, item, item.why);
     const name = item.name || item.member;
     if (item.member) {
@@ -239,7 +259,7 @@ export function openRipple(ts, code, facts, known) {
     if (next.isNothing && !why) return;
     const isQuiet = next.isCarried && !why;
     const what = ts.isCallExpression(used)
-      ? `the result of ${calledText(used) || "this call"}`
+      ? `the result of ${drizzle.queryOf(used) ? "this query" : calledText(used) || "this call"}`
       : next.part || label(used);
     // A result coming back to a call that is already listed is the same step, not one more.
     const isListed = item.call && effects.has(`${siteOf(used).file}:${siteOf(used).line}`);
@@ -645,6 +665,7 @@ export function openRipple(ts, code, facts, known) {
   // `list.map(...)`, `response.json()`: what the call gives when the thing before the dot changed.
   function onReceiver(call, path, calls) {
     const name = calledText(call);
+    if (drizzle.queryOf(call)) return { path: name === "get" ? take(path, "[]") : path };
     const stored = known.stored(call, name);
     if (stored && name === "save") {
       return path.length
@@ -699,6 +720,9 @@ export function openRipple(ts, code, facts, known) {
       return path[0] === "{context}" ? { path: path.slice(1) } : path.length ? { isNothing: true } : { path };
 
     // Stored.
+    const query = drizzle.queryOf(call);
+    if (query) return onQuery(call, name, i, path, query);
+    if (drizzle.isSetUp(call)) return { text: "is part of how the database is set up" };
     const stored = known.stored(call, name);
     if (stored && stored[0].access === "write") return onWrite(call, i, path, stored);
 
@@ -891,6 +915,43 @@ export function openRipple(ts, code, facts, known) {
     };
   }
 
+  // One argument of one call in a Drizzle query, such as the filter in `db.select().from(users).where(filter)`.
+  function onQuery(call, name, i, path, { op, access, tables, chain }) {
+    const table = tables.join(" or ") || "the database";
+    if (/^(select|selectDistinct|returning)$/.test(name) || (name === "selectDistinctOn" && i === 1))
+      return { path: ["[]", ...path] };
+    if (/^find(First|Many)$/.test(name) || access === "read") return { text: `decides what is read from ${table}` };
+    const isRow = name === "values" || name === "set";
+    const isConflict = /^on(ConflictDoUpdate|DuplicateKeyUpdate)$/.test(name);
+    if (!isRow && !(isConflict && (!path.length || path[0] === "set")))
+      return { text: `decides what is ${op === "delete" ? "deleted from" : "saved in"} ${table}` };
+    const value = isConflict || path[0] === "[]" ? path.slice(1) : path;
+    if (!value.length) return { text: `is saved in ${table}` };
+    const follow = tables.map((name) => ({ table: name, path: value, unsure: true, isStored: true }));
+    // `.returning()` gives back what was saved.
+    const back = chain.find((c) => calledText(c) === "returning");
+    if (back) follow.push(...given(back.arguments[0], tables, value).map((p) => ({ call: back, path: ["[]", ...p] })));
+    return { text: `is saved in ${table}`, follow };
+  }
+
+  // Where a column of *tables* ends up in what a query asks for: `{ email: users.email }`, or everything when it names
+  // no fields.
+  function given(fields, tables, path) {
+    if (!fields) return [path];
+    if (!ts.isObjectLiteralExpression(fields)) return isTable(fields, tables) ? [path] : [];
+    return fields.properties.flatMap((p) => {
+      const value = ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : null;
+      if (!value) return [];
+      const isColumn = ts.isPropertyAccessExpression(value) && isTable(value.expression, tables);
+      const inner = !isColumn ? given(value, tables, path) : label(value.name) === path[0] ? [path.slice(1)] : [];
+      return inner.map((rest) => [label(p.name), ...rest]);
+    });
+  }
+
+  function isTable(n, tables) {
+    return tables.some((table) => drizzle.tableNames(n).includes(table));
+  }
+
   function onAttribute(attribute, path, done) {
     const tag = attribute.parent.parent.tagName;
     const name = attribute.name.getText();
@@ -977,7 +1038,17 @@ export function openRipple(ts, code, facts, known) {
       return inner ? [{ fn: inner, sure: true }] : [];
     }
     const name = functionName(fn);
-    if (!name || fn.parameters[0] !== parameter) return [];
+    if (!name) return [];
+    // `makeAction(schema, save)`: whoever calls the wrapper says which function it runs.
+    if (declaration === parameter && last === root) {
+      const wrappers = references(name).filter((used) => used.parent.expression === used);
+      const inner = wrappers
+        .map((used) => used.parent.arguments?.[fn.parameters.indexOf(parameter)])
+        .map((value) => value && known.target(value).fn)
+        .filter(Boolean);
+      return [...new Set(inner)].map((fn) => ({ fn, sure: inner.length === 1 }));
+    }
+    if (fn.parameters[0] !== parameter) return [];
     const key = ts.isBindingElement(declaration) ? label(declaration.propertyName || declaration.name) : label(last);
     const handlers = references(name)
       .filter((used) => ts.isJsxOpeningLikeElement(used.parent))
@@ -1132,23 +1203,44 @@ export function openRipple(ts, code, facts, known) {
 
   // ---- Stored data ----
 
-  // The calls that read *table*, each with the path from its result to one record.
+  // The calls that read *table*, each with where in its result a changed part of a record is.
   function tableReads(table) {
     if (!reads) {
       reads = new Map();
       for (const source of code.ourSources()) {
         (function look(n) {
           const name = ts.isCallExpression(n) && calledText(n);
-          const isRead = name && (READS_LIST.test(name) || READS_ONE.test(name));
+          const query = name && drizzle.queryOf(n);
+          if (query && query.access === "read" && known.stored(n, name)) {
+            for (const table of drizzle.tableNames(n))
+              reads.set(table, [
+                ...(reads.get(table) || []),
+                { call: n, pathsOf: (path) => inQueryResult(n, query, table, path) },
+              ]);
+          }
+          const isRead = name && !query && (READS_LIST.test(name) || READS_ONE.test(name));
           for (const { table } of (isRead && known.stored(n, name)) || []) {
-            const path = READS_LIST.test(name) ? ["[]"] : [];
-            reads.set(table, [...(reads.get(table) || []), { call: n, path }]);
+            const pathsOf = (path) => [READS_LIST.test(name) ? ["[]", ...path] : path];
+            reads.set(table, [...(reads.get(table) || []), { call: n, pathsOf }]);
           }
           ts.forEachChild(n, look);
         })(source);
       }
     }
     return reads.get(table) || [];
+  }
+
+  function inQueryResult(call, { chain }, table, path) {
+    const name = calledText(call);
+    if (name === "findFirst") return [path];
+    if (name === "findMany") return [["[]", ...path]];
+    if (name === "$count") return [];
+    const select = chain.find((c) => /^select/.test(calledText(c)));
+    const fields = select?.arguments[calledText(select) === "selectDistinctOn" ? 1 : 0];
+    // Without fields, joined tables are kept apart under the names they have in the database.
+    const isJoined = !fields && chain.some((c) => /Join(Lateral)?$/.test(calledText(c)));
+    const own = isJoined && drizzle.storedName(call.arguments[0]);
+    return given(fields, [table], own ? [own, ...path] : path).map((rest) => ["[]", ...rest]);
   }
 
   // "Item" for a field directly inside `new Schema({ ... })`, when the file registers that schema as Item.
@@ -1174,6 +1266,7 @@ export function openRipple(ts, code, facts, known) {
   function schemaFieldUses(name) {
     const table = tableOfField(name);
     const uses = [];
+    if (drizzle.isColumn(name.parent)) return drizzle.writtenTo(name.parent).flatMap((n) => [n, ...references(n)]);
     if (!table) return uses;
     for (const source of code.ourSources()) {
       if (!source.text.includes(label(name))) continue;

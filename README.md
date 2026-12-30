@@ -73,6 +73,9 @@ Answer keys were written from the source first, then compared with what the tool
 | `fetch` to its Next.js route | lost-and-found-app, taxonomy | 42 of 42, none invented |
 | Code to its database table | raqam-ai (Convex), lost-and-found-app (Mongoose) | 258 of 258, none invented |
 | Code to its database table, Prisma | taxonomy, umami | 227 of 227, none invented |
+| Code to its database table, Drizzle | saas-starter, next-saas-stripe-starter, Vercel's chatbot, morphic | 166 of 166, none invented |
+| Drizzle: Trace, steps found | 10 requests in three of these | 53 of 53, and 1 extra |
+| Drizzle: Ripple, places found | 9 lines in the same three | 44 of 49, and 164 extra |
 | Server actions: where the browser runs one | 63 places in a Trello clone, saas-starter and Dub | 63 of 63, none invented |
 | Server actions: Trace, steps found | 11 requests in the Trello clone and Dub | 52 of 52, none extra |
 | Server actions: Ripple, places found | 7 lines in all three | 30 of 31, and 36 extra |
@@ -91,7 +94,8 @@ Answer keys were written from the source first, then compared with what the tool
 **Read these with care.** The keys were written by an AI assistant that helped build this, at the owner's request, and
 no outsider has checked them. The network, Convex and Mongoose scores are from after their first mistakes were fixed; the
 Prisma one is from its first run; the monorepo ones, and Ripple through server actions, are from after the mistakes they
-showed were fixed. Trace and Ripple have tests for Prisma but no scored answers yet. Expect less on a new repo.
+showed were fixed. For Drizzle, the first run found 163 of 166 tables, all 53 steps and 41 of 49 ripple places. Trace and
+Ripple have tests for Prisma but no scored answers yet. Expect less on a new repo.
 Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
@@ -102,8 +106,10 @@ npm test
 
 ## Known limits
 
-- TypeScript with the Next.js App Router, Convex, Mongoose or Prisma. Other databases are not recognised yet.
-- For Prisma, raw SQL is not read, and tables reached only through `include` or a nested write are not listed.
+- TypeScript with the Next.js App Router, Convex, Mongoose, Prisma or Drizzle. Other databases are not recognised yet.
+- For Prisma and Drizzle, SQL written as text is not read, and tables reached only through `include`, `with` or a nested
+  write are not listed. What a sign-in library does with the database is not seen either.
+- A monorepo with many apps can be too big for the browser's memory. openstatus (3,877 files, 53 projects) is.
 - `fetch`, Convex calls and server actions are followed across the network, not axios or tRPC.
 - For server actions, what is typed into a form field is not followed to the `formData.get("title")` that reads it.
 - In a monorepo, a package is followed to its source, but not to files that are only made by a build.

@@ -3,6 +3,7 @@
 // It needs no disk, network or server, so the same code runs in the browser and in the tests.
 
 import { findDatabaseSteps } from "./database.mjs";
+import { drizzleTypes, openDrizzle } from "./drizzle.mjs";
 import { findRoutes, linkFetches } from "./links.mjs";
 import { memorySystem } from "./memory-system.mjs";
 import { readPackages } from "./packages.mjs";
@@ -20,7 +21,12 @@ export function openEngine(ts, files, libs, packages = {}) {
   const prisma = readPrisma(files);
   const own = Object.fromEntries(Object.entries(files).filter(([file]) => !prisma.hidden.has(file)));
   const { folderOf, texts, dependsOn } = readPackages(own);
-  const sys = memorySystem(ts, { ...packages, ...own, ...texts, ...prisma.types }, libs, folderOf);
+  const sys = memorySystem(
+    ts,
+    { ...packages, ...drizzleTypes(own), ...own, ...texts, ...prisma.types },
+    libs,
+    folderOf,
+  );
   const isIn = (set) => (path) => set.has(path);
   sys.isOurs = isIn(new Set(Object.keys(own).map(full)));
   sys.isMade = isIn(new Set(Object.keys(prisma.types).map(full))); // types written by prisma.mjs
@@ -118,8 +124,10 @@ export const needsConvex = (files) =>
 
 function gatherFacts(ts, code, routes, prismaModels) {
   const { links, gaps } = linkFetches(ts, code, routes);
-  const { found, unresolved } = findDatabaseSteps(ts, code, prismaModels);
-  const database = found.flatMap(({ file, line, op, access, tables, sure, reason, by }) =>
+  const others = findDatabaseSteps(ts, code, prismaModels);
+  const drizzle = openDrizzle(ts, code);
+  const unresolved = [...others.unresolved, ...drizzle.unresolved];
+  const database = [...others.found, ...drizzle.found].flatMap(({ file, line, op, access, tables, sure, reason, by }) =>
     tables.map((table) => ({
       site: { file, line },
       op,
@@ -133,7 +141,8 @@ function gatherFacts(ts, code, routes, prismaModels) {
   return {
     links,
     database,
-    gaps: [...gaps, ...unresolved.map(({ file, line, reason }) => ({ site: { file, line }, reason }))],
+    drizzle,
+    gaps: [...gaps, ...unresolved.map(({ file, line, op, reason }) => ({ site: { file, line }, op, reason }))],
   };
 }
 
