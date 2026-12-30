@@ -53,7 +53,7 @@ about a whole repo uses two. Everyone shares one daily allowance; when it runs o
 Your browser                                              Server (api/ask.mjs)
   Codeflow's page   reads the repo
   Web worker        TypeScript itself, run on the repo      holds the Gemini key
-    links             fetch, useQuery -> the route.ts       writes the prompts
+    links             fetch, tRPC, SWR -> server code       writes the prompts
     database          code -> the table it uses             checks every quote
     trace, ripple     follow values and calls
   Map and panel     <- plain-English questions only ->
@@ -82,6 +82,12 @@ Answer keys were written from the source first, then compared with what the tool
 | React Query: requests sent, or sent again | 252 places in a Trello clone, ecommerce-template, next16-team-chat and umami | 250 of 252, and 3 invented |
 | React Query: Trace, steps found | the same four repos | 67 of 68, and 331 extra |
 | React Query: Ripple, places found | the same four repos | 84 of 85, and 399 extra |
+| tRPC: calls joined to their procedure, and reloads | 124 places in threads-clone, photography-website and nextjs-sessionauth-template | 124 of 124, none invented |
+| tRPC: Trace, steps found | the same three repos | 66 of 66, and 58 extra |
+| tRPC: Ripple, places found | the same three repos | 70 of 76, and 136 extra |
+| `ky`: requests to their route, and reloads | 45 places in nextjs-15-social-media-app | 45 of 45, none invented |
+| `ky`: Trace, steps found | the same repo | 12 of 12, none extra |
+| `ky`: Ripple, places found | the same repo | 21 of 29, and 6 extra |
 | Server actions: where the browser runs one | 63 places in a Trello clone, saas-starter and Dub | 63 of 63, none invented |
 | Server actions: Trace, steps found | 11 requests in the Trello clone and Dub | 52 of 52, none extra |
 | Server actions: Ripple, places found | 7 lines in all three | 30 of 31, and 36 extra |
@@ -107,6 +113,8 @@ key was removed. Expect less on a new repo: SWR support found 3 links in inbox-z
 The React Query rows are from after fixes, and one wrong answer in the key was corrected. On new repos it found nothing in
 Chirp until axios was added, then 11 of 11 requests in breadit on the first run. Most of its extra trace steps are true
 database reads that the key left out ([details](docs/decisions/0009-react-query-hooks-by-type-and-key.md)).
+The tRPC and `ky` rows are from after fixes too. On ten new tRPC repos, the first run joined 474 of 480 calls to their
+procedure, counted against a text search and not a hand-written key ([details](docs/decisions/0010-trpc-by-type.md)).
 Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
@@ -121,8 +129,9 @@ npm test
 - For Prisma and Drizzle, SQL written as text is not read, and tables reached only through `include`, `with` or a nested
   write are not listed. What a sign-in library does with the database is not seen either.
 - A monorepo with many apps can be too big for the browser's memory. openstatus (3,877 files, 53 projects) is.
-- `fetch`, axios, SWR, React Query, Convex calls and server actions are followed across the network, not tRPC, `ky` or
-  `ofetch`. Routes in the older `pages/api` folder are not read.
+- `fetch`, axios, `ky`, SWR, React Query, tRPC, Convex calls and server actions are followed across the network, not
+  `ofetch`, `got` or tRPC subscriptions. Routes in the older `pages/api` folder are not read.
+- A tRPC router must be in the same repo as the screens that call it.
 - For server actions, what is typed into a form field is not followed to the `formData.get("title")` that reads it.
 - In a monorepo, a package is followed to its source, but not to files that are only made by a build.
 - Large repos are slow: Dub (2,320 files) takes about a minute and a half to open by name, and 1 GB of memory.
