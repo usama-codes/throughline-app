@@ -1,0 +1,22 @@
+# Written by hand before ky support: each request sent with ky, and the route that answers it.
+src/app/(main)/FollowingFeed.tsx:22 GET src/app/api/posts/following/route.ts
+src/app/(main)/bookmarks/Bookmarks.tsx:22 GET src/app/api/posts/bookmarked/route.ts
+src/app/(main)/ForYouFeed.tsx:22 GET src/app/api/posts/for-you/route.ts
+src/app/(main)/notifications/Notifications.tsx:27 GET src/app/api/notifications/route.ts
+src/app/(main)/notifications/Notifications.tsx:40 PATCH src/app/api/notifications/mark-as-read/route.ts
+src/app/(main)/NotificationsButton.tsx:20 GET src/app/api/notifications/unread-count/route.ts
+src/app/(main)/MessagesButton.tsx:18 GET src/app/api/messages/unread-count/route.ts
+src/app/(main)/search/SearchResults.tsx:26 GET src/app/api/search/route.ts
+src/app/(main)/users/[username]/UserPosts.tsx:26 GET src/app/api/users/[userId]/posts/route.ts
+src/components/comments/Comments.tsx:18 GET src/app/api/posts/[postId]/comments/route.ts
+src/components/UserLinkWithTooltip.tsx:22 GET src/app/api/users/username/[username]/route.ts
+src/components/posts/BookmarkButton.tsx:31 GET src/app/api/posts/[postId]/bookmark/route.ts
+src/components/posts/BookmarkButton.tsx:39 DELETE src/app/api/posts/[postId]/bookmark/route.ts
+src/components/posts/BookmarkButton.tsx:40 POST src/app/api/posts/[postId]/bookmark/route.ts
+src/components/posts/LikeButton.tsx:28 GET src/app/api/posts/[postId]/likes/route.ts
+src/components/posts/LikeButton.tsx:36 DELETE src/app/api/posts/[postId]/likes/route.ts
+src/components/posts/LikeButton.tsx:37 POST src/app/api/posts/[postId]/likes/route.ts
+src/components/FollowButton.tsx:30 DELETE src/app/api/users/[userId]/followers/route.ts
+src/components/FollowButton.tsx:31 POST src/app/api/users/[userId]/followers/route.ts
+src/hooks/useFollowerInfo.ts:12 GET src/app/api/users/[userId]/followers/route.ts
+src/app/(main)/messages/useInitializeChatClient.ts:22 GET src/app/api/get-token/route.ts

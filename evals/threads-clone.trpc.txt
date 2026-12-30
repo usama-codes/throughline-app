@@ -1,0 +1,27 @@
+# Written by hand before tRPC support, from the source. A text search listed the places; each was then read.
+# "loads": a query and the procedure it runs. "sends": a mutation. "again": a line that makes loaded queries load again.
+# The line is the one where the call starts that is given the query: the hook, prefetchQuery or the call on the server.
+# follow-button.tsx:57, create-post-card.tsx:88 and confirmation-card.tsx:34 load everything on the screen again.
+loads src/app/(pages)/[profile]/(username)/layout.tsx:19 user.Info src/server/api/routers/user.ts
+loads src/app/(pages)/[profile]/(username)/page.tsx:30 user.postInfo src/server/api/routers/user.ts
+loads src/app/(pages)/[profile]/(username)/replies/page.tsx:17 user.repliesInfo src/server/api/routers/user.ts
+loads src/app/(pages)/[profile]/(username)/reposts/page.tsx:17 user.repostsInfo src/server/api/routers/user.ts
+loads src/app/(pages)/[profile]/post/[id]/page.tsx:18 post.getNestedPosts src/server/api/routers/post.ts
+loads src/app/(pages)/activity/page.tsx:16 notification.getNotification src/server/api/routers/notification.ts
+loads src/app/(pages)/page.tsx:20 post.getInfinitePost src/server/api/routers/post.ts
+loads src/app/(pages)/search/page.tsx:22 user.allUsers src/server/api/routers/user.ts
+loads src/app/(pages)/search/page.tsx:77 post.getInfinitePost src/server/api/routers/post.ts
+loads src/components/cards/post-activity-card.tsx:77 like.postLikeInfo src/server/api/routers/like.ts
+loads src/components/cards/post-quote-card.tsx:22 post.getQuotedPost src/server/api/routers/post.ts
+loads src/components/search-container.tsx:78 search.allUsers src/server/api/routers/search.ts
+sends src/components/auth/account-setup-form.tsx:62 auth.accountSetup src/server/api/routers/auth.ts
+sends src/components/buttons/follow-button.tsx:33 user.toggleFollow src/server/api/routers/user.ts
+sends src/components/buttons/like-button.tsx:27 like.toggleLike src/server/api/routers/like.ts
+sends src/components/buttons/repost-button.tsx:35 post.toggleRepost src/server/api/routers/post.ts
+sends src/components/cards/confirmation-card.tsx:26 post.deletePost src/server/api/routers/post.ts
+sends src/components/cards/create-post-card.tsx:59 post.createPost src/server/api/routers/post.ts
+sends src/components/cards/create-post-card.tsx:77 post.replyToPost src/server/api/routers/post.ts
+again src/components/buttons/follow-button.tsx:55 post.getInfinitePost src/server/api/routers/post.ts
+again src/components/cards/confirmation-card.tsx:32 post.getInfinitePost src/server/api/routers/post.ts
+again src/components/cards/create-post-card.tsx:71 post.getInfinitePost src/server/api/routers/post.ts
+again src/components/cards/create-post-card.tsx:86 post.getInfinitePost src/server/api/routers/post.ts

@@ -1,0 +1,26 @@
+# Written by hand before ky support: every request goes through one ky client. Rows as in the other .query.txt files.
+# The other mutations run server actions, and NewChatDialog.tsx:41 asks an outside service.
+loads src/app/(main)/FollowingFeed.tsx:19 GET src/app/api/posts/following/route.ts
+loads src/app/(main)/bookmarks/Bookmarks.tsx:19 GET src/app/api/posts/bookmarked/route.ts
+loads src/app/(main)/ForYouFeed.tsx:19 GET src/app/api/posts/for-you/route.ts
+loads src/app/(main)/notifications/Notifications.tsx:24 GET src/app/api/notifications/route.ts
+loads src/app/(main)/NotificationsButton.tsx:17 GET src/app/api/notifications/unread-count/route.ts
+loads src/app/(main)/MessagesButton.tsx:15 GET src/app/api/messages/unread-count/route.ts
+loads src/app/(main)/search/SearchResults.tsx:23 GET src/app/api/search/route.ts
+loads src/app/(main)/users/[username]/UserPosts.tsx:23 GET src/app/api/users/[userId]/posts/route.ts
+loads src/components/comments/Comments.tsx:15 GET src/app/api/posts/[postId]/comments/route.ts
+loads src/components/UserLinkWithTooltip.tsx:19 GET src/app/api/users/username/[username]/route.ts
+loads src/components/posts/BookmarkButton.tsx:28 GET src/app/api/posts/[postId]/bookmark/route.ts
+loads src/components/posts/LikeButton.tsx:25 GET src/app/api/posts/[postId]/likes/route.ts
+loads src/hooks/useFollowerInfo.ts:9 GET src/app/api/users/[userId]/followers/route.ts
+sends src/app/(main)/notifications/Notifications.tsx:39 PATCH src/app/api/notifications/mark-as-read/route.ts
+sends src/components/FollowButton.tsx:27 DELETE src/app/api/users/[userId]/followers/route.ts
+sends src/components/FollowButton.tsx:27 POST src/app/api/users/[userId]/followers/route.ts
+sends src/components/posts/BookmarkButton.tsx:36 DELETE src/app/api/posts/[postId]/bookmark/route.ts
+sends src/components/posts/BookmarkButton.tsx:36 POST src/app/api/posts/[postId]/bookmark/route.ts
+sends src/components/posts/LikeButton.tsx:33 DELETE src/app/api/posts/[postId]/likes/route.ts
+sends src/components/posts/LikeButton.tsx:33 POST src/app/api/posts/[postId]/likes/route.ts
+again src/app/(main)/messages/ChatSidebar.tsx:29 GET src/app/api/messages/unread-count/route.ts
+again src/components/comments/mutations.ts:43 GET src/app/api/posts/[postId]/comments/route.ts
+again src/components/posts/editor/mutations.ts:55 GET src/app/api/posts/for-you/route.ts
+again src/components/posts/editor/mutations.ts:55 GET src/app/api/users/[userId]/posts/route.ts

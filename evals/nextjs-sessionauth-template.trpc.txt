@@ -1,0 +1,13 @@
+# Written by hand before tRPC support, from the source. A text search listed the places; each was then read.
+# "loads": a query and the procedure it runs. "sends": a mutation. "again": a line that makes loaded queries load again.
+# The line is the one where the call starts that is given the query: the hook, prefetchQuery or the call on the server.
+# Its pages call procedures on the server, with api.post.get.query(...).
+loads src/app/(main)/dashboard/billing/page.tsx:28 stripe.getPlan src/server/api/routers/stripe/stripe.procedure.ts
+loads src/app/(main)/dashboard/billing/page.tsx:28 stripe.getPlans src/server/api/routers/stripe/stripe.procedure.ts
+loads src/app/(main)/dashboard/page.tsx:35 post.myPosts src/server/api/routers/post/post.procedure.ts
+loads src/app/(main)/dashboard/page.tsx:36 stripe.getPlan src/server/api/routers/stripe/stripe.procedure.ts
+loads src/app/(main)/editor/[postId]/page.tsx:20 post.get src/server/api/routers/post/post.procedure.ts
+sends src/app/(main)/dashboard/_components/new-post.tsx:20 post.create src/server/api/routers/post/post.procedure.ts
+sends src/app/(main)/dashboard/_components/post-card.tsx:32 post.delete src/server/api/routers/post/post.procedure.ts
+sends src/app/(main)/dashboard/billing/_components/manage-subscription-form.tsx:17 stripe.managePlan src/server/api/routers/stripe/stripe.procedure.ts
+sends src/app/(main)/editor/[postId]/_components/post-editor.tsx:34 post.update src/server/api/routers/post/post.procedure.ts
