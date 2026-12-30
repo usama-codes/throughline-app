@@ -2,7 +2,7 @@
 //
 //   node evals/score.mjs <folder of the repo> [--quiet]
 //
-// The folder's name picks the answer keys: <name>.links.txt, <name>.db.txt and the cases for <name> in by_hand.json.
+// The folder's name picks the answer keys: <name>.links.txt, <name>.db.txt, <name>.uses.txt and the cases for <name> in by_hand.json.
 // A place counts as found when the tool names the same file within 2 lines. "Extra" places are ones the hand-written
 // answer does not have: some are true but were left out by hand, so they are printed to be read, not called wrong.
 
@@ -51,6 +51,25 @@ const ripple = (file, line) => engine.ripple(file, line).effects;
 byHand("ripples", ripple, "line", "affects", (c) => !c.fresh);
 // Written before Ripple was rewritten. While it was, only their totals were looked at, never which places it got wrong.
 byHand("fresh ripples", ripple, "line", "affects", (c) => c.fresh);
+
+shared();
+
+// <name>.uses.txt: functions shared between packages, each followed by every line that calls it.
+function shared() {
+  const total = { found: 0, expected: 0 };
+  let own;
+  for (const row of answers("uses")) {
+    if (!row.startsWith(" ")) {
+      const [file, line] = row.split(" ")[1].split(":");
+      own = new Set(ripple(file, Number(line)).map((x) => at(x.site)));
+      continue;
+    }
+    total.expected += 1;
+    if (own.has(row.trim())) total.found += 1;
+    else if (!isQuiet) console.log(`  missed ${row.trim()}`);
+  }
+  if (total.expected) console.log(`== uses: ${total.found} of ${total.expected} found ==`);
+}
 
 function answers(kind) {
   const file = `${here}${name}.${kind}.txt`;
