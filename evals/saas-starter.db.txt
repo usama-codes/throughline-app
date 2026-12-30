@@ -1,0 +1,36 @@
+# Database steps in nextjs/saas-starter at 6e33e58 (Drizzle): each table a query reads or writes, at the line that names it.
+# From a text search, read through by hand. Written before Drizzle was supported. Tests are left out.
+app/(login)/actions.ts:44 insert activityLogs
+app/(login)/actions.ts:60 from users
+app/(login)/actions.ts:61 leftJoin teamMembers
+app/(login)/actions.ts:62 leftJoin teams
+app/(login)/actions.ts:114 from users
+app/(login)/actions.ts:134 insert users
+app/(login)/actions.ts:152 from invitations
+app/(login)/actions.ts:167 update invitations
+app/(login)/actions.ts:175 from teams
+app/(login)/actions.ts:187 insert teams
+app/(login)/actions.ts:210 insert teamMembers
+app/(login)/actions.ts:279 update users
+app/(login)/actions.ts:318 update users
+app/(login)/actions.ts:327 delete teamMembers
+app/(login)/actions.ts:353 update users
+app/(login)/actions.ts:376 delete teamMembers
+app/(login)/actions.ts:411 from users
+app/(login)/actions.ts:412 leftJoin teamMembers
+app/(login)/actions.ts:425 from invitations
+app/(login)/actions.ts:440 insert invitations
+app/api/stripe/checkout/route.ts:59 from users
+app/api/stripe/checkout/route.ts:71 from teamMembers
+app/api/stripe/checkout/route.ts:80 update teams
+lib/db/queries.ts:28 from users
+lib/db/queries.ts:42 from teams
+lib/db/queries.ts:59 update teams
+lib/db/queries.ts:73 from users
+lib/db/queries.ts:74 leftJoin teamMembers
+lib/db/queries.ts:95 from activityLogs
+lib/db/queries.ts:96 leftJoin users
+lib/db/queries.ts:108 findFirst teamMembers
+lib/db/seed.ts:48 insert users
+lib/db/seed.ts:61 insert teams
+lib/db/seed.ts:67 insert teamMembers

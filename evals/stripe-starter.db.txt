@@ -1,0 +1,11 @@
+# Database steps in mickasmt/next-saas-stripe-starter at c6df229 (Drizzle): each table a query reads or writes, at the line that names it.
+# From a text search, read through by hand. Written before Drizzle was supported. Tests are left out.
+lib/auth/delete-account.ts:22 from member
+lib/auth/delete-account.ts:23 innerJoin organization
+lib/auth/delete-account.ts:31 from member
+lib/auth/delete-account.ts:58 from subscription
+lib/auth/delete-account.ts:77 delete subscription
+lib/auth/delete-account.ts:81 delete organization
+lib/auth/server.ts:54 from user
+modules/billing/sync.ts:80 update subscription
+modules/billing/sync.ts:92 from subscription
