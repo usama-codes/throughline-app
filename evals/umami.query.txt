@@ -64,7 +64,7 @@ loads src/components/hooks/queries/useSavedDefinitionsQuery.ts:34 GET src/app/ap
 loads src/components/hooks/queries/useSavedDefinitionsQuery.ts:37 GET src/app/api/websites/[websiteId]/funnels/[funnelId]/route.ts
 loads src/components/hooks/queries/useSavedDefinitionsQuery.ts:40 GET src/app/api/websites/[websiteId]/goals/[goalId]/route.ts
 loads src/components/hooks/queries/useWebsitePageviewsQuery.ts:19 GET src/app/api/websites/[websiteId]/pageviews/route.ts
-loads src/components/hooks/queries/useTwoFactorVerifyMutation.ts:14 POST src/app/api/2fa/verify/route.ts
+sends src/components/hooks/queries/useTwoFactorVerifyMutation.ts:14 POST src/app/api/2fa/verify/route.ts
 loads src/components/hooks/queries/useLinksQuery.ts:14 GET src/app/api/teams/[teamId]/links/route.ts
 loads src/components/hooks/queries/useLinksQuery.ts:14 GET src/app/api/links/route.ts
 loads src/components/hooks/queries/useReplayQuery.ts:17 GET src/app/api/websites/[websiteId]/replays/[replayId]/route.ts
