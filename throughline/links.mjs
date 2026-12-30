@@ -10,7 +10,13 @@ import { UNKNOWN } from "./values.mjs";
 
 const ROUTE_FILE = /^((?:.*?\/)??)(?:src\/)?app\/((?:.*\/)?)route\.(?:ts|js|tsx|jsx)$/;
 export const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[jt]sx?$/;
-const AXIOS_METHOD = /^(get|delete|head|options|post|put|patch)$/;
+const CLIENT_METHOD = /^(get|delete|head|options|post|put|patch)$/;
+// Libraries that send requests like `fetch`: which option holds the address in front, and what makes a client with it.
+const CLIENTS = {
+  axios: { base: /^baseURL$/, makes: /^create$/ },
+  ky: { base: /^(prefixUrl|prefix|baseUrl)$/, makes: /^(create|extend)$/ },
+};
+const CLIENT_NAME = /["'](axios|ky)["']/;
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const FETCH = /^(window\.|globalThis\.)?fetch$/;
 const KEEPS_FUNCTION = /^(React\.)?(useCallback|cache|useEffectEvent)$/;
@@ -85,7 +91,7 @@ export function linkFetches(ts, code, routes, values, swr) {
     );
   }
 
-  // SWR hooks whose fetcher sends its request in a way that is not read here, such as axios. The key is still the
+  // SWR hooks whose fetcher sends its request in a way that is not read here, such as `got`. The key is still the
   // address by habit, so it is matched to the routes on its own.
   function byKeyOnly() {
     const isLinked = (fn) => {
@@ -111,15 +117,15 @@ export function linkFetches(ts, code, routes, values, swr) {
   // the functions already stepped out of.
   function requests() {
     const found = [];
-    const usesAxios = code.ourSources().some((source) => /["']axios["']/.test(source.text));
+    const usesClient = code.ourSources().some((source) => CLIENT_NAME.test(source.text));
     for (const source of code.ourSources()) {
-      if (!(usesAxios || source.text.includes("fetch")) || TEST_FILE.test(siteOf(source).file)) continue;
+      if (!(usesClient || source.text.includes("fetch")) || TEST_FILE.test(siteOf(source).file)) continue;
       (function look(n) {
         if (ts.isCallExpression(n) && n.arguments.length) {
           const before = values.helped();
           const sent = FETCH.test(n.expression.getText())
             ? { urls: values.text(n.arguments[0]), methods: values.options(n.arguments[1]) }
-            : usesAxios && sentByAxios(n);
+            : usesClient && sentByClient(n);
           const isGuess = values.helped() > before;
           for (const url of sent?.urls || [])
             for (const method of sent.methods)
@@ -131,36 +137,43 @@ export function linkFetches(ts, code, routes, values, swr) {
     return found;
   }
 
-  // `axios.get(url)`, `axios({ url, method })`, and the same on `axios.create({ baseURL })`.
-  function sentByAxios(n) {
+  // `axios.get(url)`, `axios({ url, method })`, `ky.post(url, { json })`, and the same on `axios.create({ baseURL })`.
+  function sentByClient(n) {
     const isMember = ts.isPropertyAccessExpression(n.expression);
     const name = isMember ? n.expression.name.text : null;
-    if (isMember && name !== "request" && !AXIOS_METHOD.test(name)) return null;
-    const bases = baseOf(isMember ? n.expression.expression : n.expression);
-    if (!bases) return null;
+    if (isMember && name !== "request" && !CLIENT_METHOD.test(name)) return null;
+    const client = clientOf(isMember ? n.expression.expression : n.expression);
+    if (!client) return null;
     const [first, second] = n.arguments;
-    const isConfig = ts.isObjectLiteralExpression(ts.skipOuterExpressions(first));
+    const isConfig = client.name === "axios" && ts.isObjectLiteralExpression(ts.skipOuterExpressions(first));
     const address = isConfig ? property(first, "url") : first;
     const paths = values.text(address);
-    const urls = bases.flatMap((base) => paths.map((path) => values.put(base, path)));
-    const isNamed = AXIOS_METHOD.test(name);
-    return { client: "axios", urls, methods: isNamed ? [[name]] : values.options(isConfig ? first : second) };
+    const urls = client.bases.flatMap((base) => paths.map((path) => values.put(base, path)));
+    const isNamed = CLIENT_METHOD.test(name);
+    return { client: client.name, urls, methods: isNamed ? [[name]] : values.options(isConfig ? first : second) };
   }
 
-  // The addresses an axios client puts in front of what it is given. Null for anything that is not one.
-  function baseOf(n, depth = 0) {
+  // {name: the library, bases: the addresses it puts in front of what it is given}, or null when *n* is no client.
+  function clientOf(n, depth = 0) {
     n = ts.skipOuterExpressions(n);
-    if (!ts.isIdentifier(n) || depth > 5) return null;
+    if (depth > 5) return null;
+    if (ts.isCallExpression(n)) {
+      if (!ts.isPropertyAccessExpression(n.expression)) return null;
+      const from = clientOf(n.expression.expression, depth + 1);
+      if (!from || !CLIENTS[from.name].makes.test(n.expression.name.text)) return null;
+      const options = n.arguments[0] && ts.skipOuterExpressions(n.arguments[0]);
+      const fields = options && ts.isObjectLiteralExpression(options) ? options.properties : [];
+      const base = fields.find((p) => p.name && CLIENTS[from.name].base.test(p.name.getText()));
+      if (base) return { ...from, bases: values.text(property(options, base.name.getText())) };
+      return n.expression.name.text === "extend" ? from : { ...from, bases: [[]] };
+    }
+    if (!ts.isIdentifier(n)) return null;
     const own = code.checker.getSymbolAtLocation(n)?.declarations?.[0];
-    const from = own && ts.findAncestor(own, ts.isImportDeclaration);
-    if (from?.moduleSpecifier.text === "axios") return [[]];
+    const from = own && ts.findAncestor(own, ts.isImportDeclaration)?.moduleSpecifier.text;
+    if (Object.hasOwn(CLIENTS, from || "")) return { name: from, bases: [[]] };
     const d = declarationOf(n);
-    if (d && ts.isExportAssignment(d)) return baseOf(d.expression, depth + 1);
-    const made = d && ts.isVariableDeclaration(d) && d.initializer && ts.skipOuterExpressions(d.initializer);
-    if (!made || !ts.isCallExpression(made) || !ts.isPropertyAccessExpression(made.expression)) return null;
-    if (made.expression.name.text !== "create" || !baseOf(made.expression.expression, depth + 1)) return null;
-    const base = made.arguments[0] && property(made.arguments[0], "baseURL");
-    return base ? values.text(base) : [[]];
+    if (d && ts.isExportAssignment(d)) return clientOf(d.expression, depth + 1);
+    return d && ts.isVariableDeclaration(d) && d.initializer ? clientOf(d.initializer, depth + 1) : null;
   }
 
   // Link *request* where it is made if its own code settles the route, else from each caller.

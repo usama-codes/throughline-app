@@ -356,10 +356,10 @@ test("The answer of a mutation reaches onSuccess", () => {
 });
 
 test("A function that asks with a library we do not read is a gap", () => {
-  const repo = new Repo().page(`import ky from "ky";
+  const repo = new Repo().page(`import got from "got";
 export function Page() {
-  const { data } = useQuery({ queryKey: ["user"], queryFn: () => ky.get("/api/user").json() });
-  const { mutate } = useMutation({ mutationFn: () => ky.post("/api/teams") });
+  const { data } = useQuery({ queryKey: ["user"], queryFn: () => got.get("/api/user").json() });
+  const { mutate } = useMutation({ mutationFn: () => got.post("/api/teams") });
   const onSave = () => mutate();
   return <button onClick={onSave}>{data}</button>;
 }`);
@@ -368,7 +368,22 @@ export function Page() {
   assert.deepEqual(repo.steps("const onSave"), [gap]);
 });
 
-// ---- axios, and functions that make addresses ----
+test("A predicate that can only be read in part loads again what its key fits", () => {
+  const repo = new Repo().page(`export function usePage(user: { id: string }) {
+  useQuery({ queryKey: ["teams", "all"], queryFn: () => fetch("/api/teams") });
+  useQuery({ queryKey: ["teams", "one", user.id], queryFn: () => fetch(\`/api/teams/\${user.id}\`) });
+  useQuery({ queryKey: ["teams", "members"], queryFn: () => fetch("/api/teams/1/members") });
+  const client = useQueryClient();
+  const wanted = {
+    queryKey: ["teams"],
+    predicate: (query) => query.queryKey.includes("all") || (query.queryKey.includes("one") && query.queryKey.includes(user.id)),
+  };
+  client.invalidateQueries({ queryKey: wanted.queryKey, predicate: (query) => wanted.predicate(query) && !query.state.data });
+}`);
+  assert.deepEqual(repo.queries(/again/), ["again GET /api/teams", "again GET /api/teams/[id]"]);
+});
+
+// ---- axios, ky and functions that make addresses ----
 
 const links = (repo) =>
   repo
@@ -390,6 +405,44 @@ export const d = () => axios({ url: "/api/user", method: "PATCH" });`);
     "PATCH /api/user proven",
     "POST /api/teams proven",
   ]);
+});
+
+test("Requests sent with ky are linked, with what its clients put in front", () => {
+  const repo = new Repo().page(`import ky from "ky";
+import api from "./client";
+const own = ky.create({ prefixUrl: "/api" });
+const teams = own.extend({ prefixUrl: "/api/teams" });
+const kept = own.extend({ retry: 1 });
+const other = ky.create({ prefixUrl: "https://example.com" });
+export const a = () => ky("/api/user").json();
+export const b = () => own.post("teams", { json: {} });
+export const c = (id: string) => teams.delete(id);
+export const d = () => kept("user", { method: "patch" });
+export const e = () => api.get("/api/teams");
+export const f = () => other.get("teams");`);
+  repo.file("client.ts", 'import ky from "ky";\nexport default ky.create({ retry: 0 });');
+  assert.deepEqual(links(repo), [
+    "DELETE /api/teams/{…} proven",
+    "GET /api/teams proven",
+    "GET /api/user proven",
+    "PATCH /api/user proven",
+    "POST /api/teams proven",
+  ]);
+});
+
+test("What ky sends as json reaches the route, and its answer comes back without a wrapper", () => {
+  const repo = new Repo().page(`import ky from "ky";
+export async function save(form: { name: string }) {
+  const typed = form.name;
+  const saved = await ky.patch("/api/user", { json: { name: typed } }).json<{ name: string }>();
+  return saved.name;
+}`);
+  repo.file(
+    "app/api/user/route.ts",
+    "export async function PATCH(req: Request) {\n  const { name } = await req.json();\n  const kept = name.trim();\n  return Response.json({ name: kept });\n}",
+  );
+  assert.ok(repo.affects("page.tsx", "const typed").includes("const kept = name.trim();"));
+  assert.ok(repo.affects("app/api/user/route.ts", "const kept").includes("return saved.name;"));
 });
 
 test("Something else with a get is not axios", () => {

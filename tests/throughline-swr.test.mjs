@@ -151,8 +151,8 @@ export const useTeams = () => useOwn("/api/teams");`),
 });
 
 test("with a fetcher that is not read, the key alone gives a likely link or a gap", () => {
-  const repo = new Repo().page(`import ky from "ky";
-const load = (url: string) => ky.get(url).json();
+  const repo = new Repo().page(`import got from "got";
+const load = (url: string) => got.get(url).json();
 export const useUser = () => useSWR("/api/user", load);
 export const useTeam = (id: string) => useSWR(id && ["/api/teams", id], load);
 export const useDraft = () => useSWR("draft", load);

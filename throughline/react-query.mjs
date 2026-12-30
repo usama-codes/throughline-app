@@ -479,10 +479,11 @@ export function openQueries(ts, code, values) {
       .flatMap(({ node, frames }) => keysFrom(node, frames))
       .filter((key) => !isUnreadable(key));
     if (picks.length) {
-      const found = loading(
-        (key) =>
-          picks.every(({ node }) => picksKey(node, key) === true) &&
-          (!wanted.length || wanted.some((w) => matches(w, key, isExact))),
+      const found = loading((key) =>
+        // A function that cannot be read in full is no reason to pass over a query whose key fits.
+        wanted.length
+          ? wanted.some((w) => matches(w, key, isExact)) && picks.every(({ node }) => picksKey(node, key) !== false)
+          : picks.every(({ node }) => picksKey(node, key) === true),
       );
       return { found, why: found.length ? null : "a function picks what is loaded again" };
     }
@@ -505,7 +506,7 @@ export function openQueries(ts, code, values) {
 
   // What `predicate: (query) => query.queryKey[0] === "messages"` says about a key: true, false, or null when that
   // cannot be told.
-  function picksKey(fn, key) {
+  function picksKey(fn, key, depth = 0) {
     if (!ts.isFunctionLike(fn)) return null;
     const answers = returnsOf(fn).map(decide);
     return answers.every((a) => a === answers[0]) ? (answers[0] ?? null) : null;
@@ -514,6 +515,9 @@ export function openQueries(ts, code, values) {
       n = ts.skipOuterExpressions(n);
       if (n.kind === ts.SyntaxKind.TrueKeyword) return true;
       if (n.kind === ts.SyntaxKind.FalseKeyword) return false;
+      // `filter.predicate(query) && ...`
+      const other = ts.isCallExpression(n) && depth < 3 && functionOf(n.expression);
+      if (other) return picksKey(other, key, depth + 1);
       if (ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken) {
         const inner = decide(n.operand);
         return inner === null ? null : !inner;
@@ -535,12 +539,20 @@ export function openQueries(ts, code, values) {
         return (a === b) === isEqual;
       }
       if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+        if (n.expression.name.text === "includes" && isKey(n.expression.expression)) return holds(n.arguments[0]);
         const [owner, given] = [part(n.expression.expression), n.arguments[0] && part(n.arguments[0])];
         if (typeof owner !== "string" || typeof given !== "string") return null;
         if (n.expression.name.text === "startsWith") return owner.startsWith(given);
         if (n.expression.name.text === "includes") return owner.includes(given);
       }
       return null;
+    }
+
+    // `query.queryKey.includes("for-you")`. An id in the key is taken to be something else.
+    function holds(n) {
+      const wanted = n && part(n);
+      if (typeof wanted !== "string") return null;
+      return key.some((item) => item.texts?.includes(wanted)) || (key.some((item) => item.isRest) ? null : false);
     }
 
     // `query.queryKey[0]`, `query.queryKey.length` or a plain value; null when it is not known.

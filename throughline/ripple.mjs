@@ -911,7 +911,8 @@ export function openRipple(ts, code, facts, known) {
       };
     }
     const sent = known.links(call);
-    const body = sent && i > 0 ? (/(^|\.)fetch$/.test(call.expression.getText()) ? take(path, "body") : path) : null;
+    const option = /(^|\.)fetch$/.test(call.expression.getText()) ? "body" : sent?.[0]?.client === "ky" ? "json" : null;
+    const body = sent && i > 0 ? (option ? take(path, option) : path) : null;
     const requested = body
       ? sent.flatMap((link) => bodyOf(link)).map((read) => ({ call: read, path: body, calls: [] }))
       : [];
