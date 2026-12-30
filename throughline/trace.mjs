@@ -14,7 +14,7 @@ const KEEPS_FUNCTION = /^(useCallback|memo|forwardRef|cache|useEffectEvent)$/;
 const RUNS_LATER = /^(setTimeout|setInterval|after|addEventListener)$/;
 // These are known to run what they are given. Anything else outside the repo only likely does.
 const RUNS_IT =
-  /^(forEach|map|flatMap|filter|find|findIndex|some|every|reduce|sort|then|catch|finally|startTransition|flushSync|Promise|from|useMemo|transaction)$/;
+  /^(forEach|map|flatMap|filter|find|findIndex|some|every|reduce|sort|then|catch|finally|startTransition|flushSync|Promise|from|useMemo|\$?transaction)$/;
 const HANDLER = /^(on[A-Z]|action$|formAction$)/;
 const AFTER_SHOWN = /^(useEffect|useLayoutEffect)$/;
 
@@ -75,7 +75,8 @@ export function openTrace(ts, sys, code, facts) {
 
   // The steps inside one function. Calls that never reach the network or the database are only counted.
   function follow(fn, given = new Map()) {
-    if (known.has(fn)) return known.get(fn);
+    // What a function does can depend on the functions it is given, so those answers are not shared between calls.
+    if (!given.size && known.has(fn)) return known.get(fn);
     if (running.has(fn) || !fn.body) {
       loops += running.has(fn) ? 1 : 0;
       return { steps: [], leftOut: 0 };
@@ -270,7 +271,7 @@ export function openTrace(ts, sys, code, facts) {
   function databaseTitle({ op, access, table }) {
     if (/^(insert|create)/.test(op)) return `Adds to ${table}`;
     if (/delete|remove/i.test(op)) return `Deletes from ${table}`;
-    if (op === "save") return `Saves ${table}`;
+    if (/^(save|upsert)$/.test(op)) return `Saves ${table}`;
     if (access === "write") return `Updates ${table}`;
     return /count/i.test(op) ? `Counts ${table}` : `Reads ${table}`;
   }
@@ -348,6 +349,7 @@ export function openTrace(ts, sys, code, facts) {
     if (!d) return null;
     if (ts.isFunctionLike(d)) return d.body ? d : null;
     if (ts.isClassLike(d)) return d;
+    if (ts.isExportAssignment(d)) return next(d.expression);
     if (ts.isShorthandPropertyAssignment(d))
       return declared(unalias(checker.getShorthandAssignmentValueSymbol(d)), next, depth);
     if (ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) || ts.isPropertyDeclaration(d))

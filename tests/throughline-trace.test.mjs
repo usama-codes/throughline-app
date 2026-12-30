@@ -536,3 +536,28 @@ export default function Page() {
   const [action] = repo.actions();
   assert.deepEqual([action.pages, action.tables], [["app/page.tsx"], [{ name: "goals", changes: true }]]);
 });
+
+test("A function is followed again when it is given something else to run", () => {
+  const repo = new Repo()
+    .file("app/api/items/route.ts", `export async function POST() {}\n`)
+    .file(
+      "run.ts",
+      `function run(work: any) { return work(); }
+export default { run };
+`,
+    )
+    .file(
+      "a.ts",
+      `import tools from "./run";
+export const first = () => tools.run([]);
+export const second = () => tools.run(() => fetch("/api/items", { method: "POST" }));
+`,
+    );
+  const titles = (line) =>
+    repo
+      .engine()
+      .trace("a.ts", line)
+      .steps.map((step) => step.title);
+  titles(2);
+  assert.equal(titles(3).at(-1), "Sends POST /api/items");
+});
