@@ -10,6 +10,7 @@ import { readPackages } from "./packages.mjs";
 import { full } from "./paths.mjs";
 import { readPrisma } from "./prisma.mjs";
 import { projectsOf } from "./projects.mjs";
+import { openQueries, queryTypes } from "./react-query.mjs";
 import { openReading } from "./reading.mjs";
 import { openRepo } from "./repo.mjs";
 import { openRipple } from "./ripple.mjs";
@@ -25,7 +26,7 @@ export function openEngine(ts, files, libs, packages = {}) {
   const { folderOf, texts, dependsOn } = readPackages(own);
   const sys = memorySystem(
     ts,
-    { ...packages, ...drizzleTypes(own), ...swrTypes(own), ...own, ...texts, ...prisma.types },
+    { ...packages, ...drizzleTypes(own), ...swrTypes(own), ...queryTypes(own), ...own, ...texts, ...prisma.types },
     libs,
     folderOf,
   );
@@ -72,6 +73,12 @@ export function openEngine(ts, files, libs, packages = {}) {
       unique(
         projects.map((project) => project.trace.reloads()),
         (x) => [x.handler.file, x.handler.name],
+      ),
+    // Every hook of React Query with the route it asks, and every call that makes one ask again.
+    queries: () =>
+      unique(
+        projects.map((project) => project.facts.queries.rows()),
+        (x) => [x.what, x.handler.file, x.handler.name],
       ),
     // Each source file with the pages that show it.
     pages: () => mergedPages(projects.flatMap((project) => project.trace.pages())),
@@ -135,6 +142,8 @@ function gatherFacts(ts, code, routes, prismaModels) {
   const swr = openSwr(ts, code, values);
   const { links, gaps } = linkFetches(ts, code, routes, values, swr);
   swr.learn(links);
+  const queries = openQueries(ts, code, values);
+  queries.learn(links);
   const others = findDatabaseSteps(ts, code, prismaModels);
   const drizzle = openDrizzle(ts, code);
   const unresolved = [...others.unresolved, ...drizzle.unresolved];
@@ -154,6 +163,7 @@ function gatherFacts(ts, code, routes, prismaModels) {
     database,
     drizzle,
     swr,
+    queries,
     gaps: [...gaps, ...unresolved.map(({ file, line, op, reason }) => ({ site: { file, line }, op, reason }))],
   };
 }

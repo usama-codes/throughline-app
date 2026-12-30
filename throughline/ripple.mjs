@@ -9,6 +9,7 @@
 //
 // Going into a function remembers the call, so its result comes back to that call and not to every other one.
 
+import { openLookup } from "./lookup.mjs";
 import { full, short } from "./paths.mjs";
 
 const MAX_EFFECTS = 300;
@@ -35,7 +36,8 @@ const READS_ONE = /^(get|findUnique(OrThrow)?|findFirst(OrThrow)?|findOne|findBy
 
 export function openRipple(ts, code, facts, known) {
   const { service, program, checker, label, imported, functionName, siteOf, isOurs, isMade, nodeAt, callAt } = code;
-  const { drizzle, swr } = facts;
+  const { drizzle, swr, queries } = facts;
+  const { returnsOf } = openLookup(ts, checker);
   const Kind = ts.SyntaxKind;
   const convexCalls = new Map(); // "convex/goals.ts#create" -> its uses
   for (const [use, target] of code.convexRefs()) convexCalls.set(target, [...(convexCalls.get(target) || []), use]);
@@ -212,10 +214,23 @@ export function openRipple(ts, code, facts, known) {
       // A route is a function, so what changed in it is its answer, also when a library's wrapper hides that.
       const result = path[0] === "!" ? path : take(path, "()") || path;
       const doubt = link.confidence === "likely" ? { ...item, confidence: "likely" } : item;
-      if (link.by === "swr") {
+      if (queries.isOutside(link)) {
+        // The address comes from outside the hook, so the answer goes to the hook as that place uses it.
+        for (const { frames } of queries.requestsFor(link)) {
+          const inner = callAt(link.via[frames.length - 1]);
+          const calls = frames
+            .toReversed()
+            .reduce((calls, { call, fn }) => (fn && enter(calls, call, fn)) || calls, []);
+          if (inner && result) reach(inner, inner, result, { ...doubt, calls }, link.reason);
+        }
+      } else if (link.by === "swr") {
         const { hook, calls } = hookOf(link, call);
         if (hook && result) reach(hook, hook, loadedInto(hook, result), { ...doubt, calls }, link.reason);
-      } else if (call && result) reach(call, call, result, doubt, link.reason);
+      } else if (call && result) {
+        // axios puts the answer in `data` of what it gives.
+        const isWrapped = link.client === "axios" && !link.via.length && result[0] !== "!";
+        reach(call, call, isWrapped ? ["data", ...result] : result, doubt, link.reason);
+      }
     }
   }
 
@@ -748,6 +763,98 @@ export function openRipple(ts, code, facts, known) {
     };
   }
 
+  // React Query: `useQuery({ queryFn })`, `mutate(values)` and `setQueryData(key, value)`.
+  function onQueries(call, i, path) {
+    const kind = queries.kindOf(call);
+    const nothing = { isNothing: true };
+    if (!kind) return null;
+    if (kind === "options") return { path };
+    if (kind === "refetch") return nothing;
+    if (kind === "again")
+      return path.length && !/^(queryKey|predicate)$/.test(path[0])
+        ? nothing
+        : { text: "decides what is loaded again" };
+    if (kind === "set") {
+      if (i === 0) return path.length ? nothing : { text: "decides where this is kept" };
+      if (i > 1 || path[0] === "!") return nothing;
+      const given = path[0] === "()" ? path.slice(1) : path;
+      const why = "shows what is put under this key";
+      const hooks = queries.keptUnder(call).filter((entry) => entry.isHook);
+      const follow = hooks.map(({ at }) => ({ call: at, path: ["data", ...given], calls: [], unsure: true, why }));
+      return { text: "is put in place of what was loaded", follow };
+    }
+    if (kind === "send") return onSending(call, i, path);
+    if (kind === "mutation") return onMutation(call, path);
+    // `useQuery(key, fn)`, as before version 5, reads like `useQuery({ queryKey: key, queryFn: fn })`.
+    const isOld = call.arguments.length > 1 && !/^(queryKey|queryFn)$/.test(path[0]) && i < 2 && kind !== "queries";
+    if (isOld) path = [i ? "queryFn" : "queryKey", ...path];
+    let at = [];
+    if (kind === "queries") {
+      if (path[0] !== "queries") return path.length ? nothing : { text: "decides what is loaded" };
+      [at, path] = [path.slice(1, 2), path.slice(2)];
+    }
+    const [option, ...rest] = path;
+    if (!option || option === "queryKey") return { text: "decides what is loaded" };
+    if (option === "enabled") return { text: "decides when data is loaded" };
+    const given = rest[0] === "()" ? rest.slice(1) : rest;
+    if (option === "queryFn") {
+      if (given[0] === "!") return { path: [...at, "error"] };
+      if (kind === "fetch") return { path: ["data", ...given].slice(1) };
+      return { path: [...at, "data", ...(kind === "infinite" ? ["pages", "[]"] : []), ...given] };
+    }
+    if (/^(select|initialData|placeholderData)$/.test(option)) return { path: [...at, "data", ...given] };
+    return nothing;
+  }
+
+  // `mutate(values)` gives the values to the functions of its mutation.
+  function onSending(call, i, path) {
+    if (i > 0) return { isNothing: true };
+    const mutation = known.mutationOf(call);
+    if (!mutation) return { text: "is sent with this mutation" };
+    const takes = [
+      [mutation.run, 0],
+      [mutation.find("onMutate"), 0],
+      [mutation.find("onSuccess"), 1],
+      [mutation.find("onError"), 1],
+      [mutation.find("onSettled"), 2],
+    ];
+    const follow = takes.flatMap(([t, at]) => {
+      const parameter = t?.fn.parameters[at];
+      const inside = parameter && enter([], call, t.fn, { captured: t.captured, isShifted: true });
+      return inside ? bind(parameter.name, path).map((next) => ({ ...next, calls: inside })) : [];
+    });
+    return { text: "is given to the mutation", follow };
+  }
+
+  // What the functions of a mutation give back: `mutationFn` its answer, `onMutate` what the later ones can put back.
+  function onMutation(call, path) {
+    const [option, ...rest] = path[0] === "()" || !path.length ? ["mutationFn", ...path] : path;
+    const options = call.arguments.find((a) => ts.isObjectLiteralExpression(ts.skipOuterExpressions(a)));
+    if (rest[0] !== "()" || !/^(mutationFn|onMutate)$/.test(option)) return { isNothing: true };
+    const given = rest.slice(1);
+    const isAnswer = option === "mutationFn";
+    const take = (name, at) => {
+      const p = options && ts.skipOuterExpressions(options).properties.find((p) => p.name && label(p.name) === name);
+      const fn =
+        p && (ts.isMethodDeclaration(p) ? p : ts.isPropertyAssignment(p) ? known.target(p.initializer).fn : null);
+      const parameter = fn?.parameters[at];
+      return parameter ? bind(parameter.name, given).map((next) => ({ ...next, calls: [], isArrived: isAnswer })) : [];
+    };
+    if (!isAnswer)
+      return {
+        text: "is kept for when it is done",
+        follow: [...take("onSuccess", 2), ...take("onError", 2), ...take("onSettled", 3)],
+      };
+    const back = [
+      ["data", ...given],
+      ["mutateAsync", "()", ...given],
+    ].map((path) => ({ call, path, calls: [], isArrived: true }));
+    return {
+      text: "comes back from the mutation here",
+      follow: [...take("onSuccess", 0), ...take("onSettled", 0), ...back],
+    };
+  }
+
   // `cn(value)`, `save(value)`: what follows from argument number *i* of a call having changed.
   function onArgument(call, i, path, calls) {
     const name = calledText(call);
@@ -772,7 +879,7 @@ export function openRipple(ts, code, facts, known) {
     if (name === "useContext" || name === "use")
       return path[0] === "{context}" ? { path: path.slice(1) } : path.length ? { isNothing: true } : { path };
 
-    const loading = onLoading(call, i, path);
+    const loading = onLoading(call, i, path) || onQueries(call, i, path);
     if (loading) return loading;
 
     // Stored.
@@ -1184,6 +1291,7 @@ export function openRipple(ts, code, facts, known) {
 
   function isSent(call) {
     if (known.links(call) || known.refIn(call.arguments) || /^useSWR/.test(swr.kindOf(call))) return true;
+    if (/^(query|infinite|queries)$/.test(queries.kindOf(call))) return true;
     const { convex, action } = known.target(call.expression);
     return Boolean(convex || (action && known.isInBrowser(call)));
   }
@@ -1258,10 +1366,26 @@ export function openRipple(ts, code, facts, known) {
     const found = [];
     if (!request || !ts.isIdentifier(request)) return found;
     (function look(n) {
-      if (ts.isCallExpression(n) && n.expression.getText() === `${label(request)}.json`) found.push(n);
+      if (ts.isCallExpression(n) && (readsBody(n, label(request)) || isBodyReader(n, label(request)))) found.push(n);
       ts.forEachChild(n, look);
     })(fn);
     return found;
+  }
+
+  function readsBody(n, request) {
+    return ts.isCallExpression(n) && n.expression.getText() === `${request}.json`;
+  }
+
+  // `readJson(request)`, one of our own functions that gives back `request.json()`.
+  function isBodyReader(call, request) {
+    const at = call.arguments.findIndex((a) => ts.isIdentifier(a) && label(a) === request);
+    const { fn } = at >= 0 ? known.target(call.expression) : {};
+    const parameter = fn?.parameters[at]?.name;
+    if (!parameter || !ts.isIdentifier(parameter)) return false;
+    return returnsOf(fn).some((given) => {
+      given = ts.skipOuterExpressions(given);
+      return readsBody(ts.isAwaitExpression(given) ? given.expression : given, label(parameter));
+    });
   }
 
   function calledText(call) {

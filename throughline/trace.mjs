@@ -24,6 +24,8 @@ const ACTION_STATE = /^(useActionState|useFormState)$/; // [state, run]
 const SAFE_ACTION = /^use(Action|OptimisticAction|StateAction)$/; // next-safe-action: { execute, executeAsync }
 const LOADS = /^(useSWR|useSWRImmutable|useSWRInfinite|preload)$/;
 const LOADS_LATER = /^use(SWR|SWRImmutable|SWRInfinite|SWRMutation)$/;
+// What a hook of React Query gives back that sends something.
+const FROM_QUERY = /^(mutate|mutateAsync|refetch|fetchNextPage|fetchPreviousPage)$/;
 const RUNS_ACTION = /^execute(Async)?$/;
 
 // "/api/vote" for "app/(chat)/api/vote/route.ts"
@@ -39,12 +41,13 @@ export function openTrace(ts, sys, code, facts) {
   const { program, checker, label, functionName, siteOf, isOurs, callAt } = code;
   const convexRefs = code.convexRefs();
   const serverActions = openServerActions(ts, code);
-  const { swr } = facts;
+  const { swr, queries } = facts;
 
   const links = new Map(); // call -> the requests it sends
   for (const link of facts.links) {
     const call = callAt(link.site);
-    if (call) links.set(call, [...(links.get(call) || []), link]);
+    // `useUpdateQuery("/users")` only prepares a request: it is sent where the hook inside it sends it.
+    if (call && !queries.isOutside(link)) links.set(call, [...(links.get(call) || []), link]);
   }
   const database = new Map(); // "file:line:operation" -> the tables it uses
   for (const step of facts.database) {
@@ -80,6 +83,7 @@ export function openTrace(ts, sys, code, facts) {
       isServerFile: (n) => serverActions.marked(n.getSourceFile()) === "server",
       actionHook,
       loadedBy,
+      mutationOf,
       refIn,
       exported,
       stored: storedAt,
@@ -99,7 +103,9 @@ export function openTrace(ts, sys, code, facts) {
     (function flatten({ children, weak, action, answer, ...rest }, depth) {
       if (answer && loaded.has(answer)) {
         // SWR keeps the answer under its key, so a second hook with the same key does not ask again.
-        rest.title = rest.title.replace(/^Sends/, "Shares the answer to");
+        rest.title = rest.title
+          .replace(/^Sends/, "Shares the answer to")
+          .replace(/^queryFn runs$/, "Shares the answer");
         children = [];
       } else if (answer) loaded.add(answer);
       if (flat.length < MAX_STEPS) flat.push({ depth, ...rest });
@@ -229,6 +235,8 @@ export function openTrace(ts, sys, code, facts) {
     const text = name ? label(name) : "";
     const at = siteOf(name || n);
     if (swr.kindOf(n) && swr.kindOf(n) !== "mutate") return hook(n, name || n, when, add);
+    if (queries.isLoading(n)) return query(n, name || n, when, add);
+    if (queries.isHook(n) || queries.kindOf(n) === "options") return; // Only prepares what is sent later.
     const known = { sent: links.get(n), stored: storedAt(n, text), ref: refIn(args) };
     const isFact = known.sent || known.stored || known.ref;
     const either = isFact || ts.isNewExpression(n) ? [] : targets(n.expression);
@@ -236,6 +244,8 @@ export function openTrace(ts, sys, code, facts) {
     const isRequest = either.some((t) => t.action) && serverActions.isInBrowser(n.getSourceFile());
     const asked = loadedBy(n, callee);
     if (asked) return loadAgain(n, asked, name || n, when, add);
+    if (callee.query || queries.kindOf(n) === "send") return useOfQuery(n, callee, name || n, when, add);
+    if (queries.kindOf(n) === "again") return queryAgain(n, name || n, when, add);
 
     // A function written in the call, or named in it, runs here unless one of our own functions decides when.
     for (const arg of args) {
@@ -316,6 +326,9 @@ export function openTrace(ts, sys, code, facts) {
         const { fn, action, captured } = args[i] ? target(args[i]) : {};
         if (fn) given.set(parameter, action ? args[i] : fn);
         if (fn) for (const [inner, value] of captured) given.set(inner, value);
+        // A hook of our own can be given an address, or options with the function that loads the data.
+        if (!fn && args[i] && queries.isUsed && (isOptions(args[i]) || queries.takesAddress(callee.fn)))
+          given.set(parameter, args[i]);
       });
       return add(into(callee.fn, `${text || nameOf(callee.fn)} runs`, name || n, when, given, callee.sure));
     }
@@ -356,6 +369,179 @@ export function openTrace(ts, sys, code, facts) {
     if (!found.fn || running.has(found.fn)) return [];
     const title = `${ts.isFunctionLike(fetcher.given) ? "the fetcher" : nameOf(found.fn)} runs${isAgain ? " again" : ""}`;
     return [into(found.fn, title, at, when, found.captured, fetcher.isSure)];
+  }
+
+  // ---- React Query ----
+
+  // `useQuery({ queryFn })` runs that function, unless it is switched off.
+  function query(n, at, when, add) {
+    const [first, second] = n.arguments;
+    for (const options of queryOptions(n)) {
+      const enabled = optionOf(options, "enabled");
+      if (enabled?.kind === ts.SyntaxKind.FalseKeyword) continue;
+      const isAsked = enabled && enabled.kind !== ts.SyntaxKind.TrueKeyword && !ts.isFunctionLike(enabled);
+      const moment = isAsked ? [...when, brief(enabled)] : when;
+      const s = sentBy(options, "queryFn", "queryFn runs", at, moment);
+      if (s) add({ ...s, answer: literalKey(optionOf(options, "queryKey")) });
+    }
+    // `useQuery(key, fn)`, as before version 5.
+    if (second && !isOptions(first)) {
+      const t = target(second);
+      if (t.fn) add(asks(t, `${nameOf(t.fn)} runs`, at, when));
+    }
+  }
+
+  // The options of a hook, one for each query of `useQueries({ queries: [...] })`.
+  function queryOptions(n) {
+    const [first] = n.arguments;
+    if (!first) return [];
+    if (queries.kindOf(n) !== "queries") return [first];
+    const list = optionOf(first, "queries");
+    if (list && ts.isArrayLiteralExpression(list)) return [...list.elements];
+    // `queries: ids.map((id) => ({ queryKey, queryFn }))`
+    const each = list && ts.isCallExpression(list) && list.arguments[0];
+    const made = each && ts.isFunctionLike(each) && returned(each);
+    return made ? [made] : [];
+  }
+
+  function isOptions(n) {
+    n = n && ts.skipOuterExpressions(n);
+    return Boolean(n && ts.isObjectLiteralExpression(n) && n.properties.length);
+  }
+
+  // The code given for a field of *options*, through variables, spreads and our own functions.
+  function optionOf(options, name) {
+    const [, value] = asking(() => {
+      const object = valueOf(options);
+      if (!object || object.passed || !ts.isObjectLiteralExpression(object)) return null;
+      return field(object, name, (m) => m, 0);
+    });
+    return value && !value.passed && value.kind ? ts.skipOuterExpressions(value) : null;
+  }
+
+  // A function among *options*, with what it needs to be followed.
+  function optionTarget(options, name) {
+    const [learned, fn] = asking(() => {
+      const object = valueOf(options);
+      return object && !object.passed ? field(object, name, (m) => valueOf(m), 0) : null;
+    });
+    if (!fn || fn.passed || !fn.kind || !ts.isFunctionLike(fn) || !fn.body) return null;
+    return { ...learned, fn, action: learned.action };
+  }
+
+  // The step of sending what `queryFn` or `mutationFn` sends.
+  function sentBy(options, name, title, at, when) {
+    const t = optionTarget(options, name);
+    if (!t) return null;
+    if (t.action && serverActions.isInBrowser(options.getSourceFile())) return serverStep(t.action, at, when);
+    // Where the address comes from whoever uses the hook, the request is told apart by that place.
+    const given = queries.requestsOf(t.fn).filter((r) => r.isOutside);
+    if (!given.length) return asks(t, title, at, when);
+    const isHere = given.filter((r) => r.frames.some(({ fn, call }) => isGivenBy(fn, call, t.captured)));
+    if (!isHere.length) {
+      const reason = "the address is given by whoever uses this hook";
+      return step("gap", `Not followed: ${reason}`, siteOf(at), { when, weak: true });
+    }
+    const children = isHere.map(({ link, site }) => requestStep(link, site, []));
+    return step("call", title, siteOf(at), { to: siteOf(t.fn), children, when });
+  }
+
+  // A function that is there to send a request. When none is seen in it, a library we do not read may send it.
+  function asks(t, title, at, when) {
+    const s = into(t.fn, title, at, when, t.captured, t.sure);
+    if (s.children.length || running.has(t.fn)) return s;
+    const reason = "no request that can be read was found in this function";
+    return { ...s, children: [step("gap", `Not followed: ${reason}`, s.to, { when: [] })] };
+  }
+
+  // Whether the parameters of *fn* are filled in by *call* right now.
+  function isGivenBy(fn, call, own) {
+    return Boolean(
+      fn?.parameters.some((parameter) => {
+        if (!own.has(parameter)) asked.add(parameter);
+        const given = own.get(parameter) || passed.get(parameter);
+        return given && call.arguments.includes(given);
+      }),
+    );
+  }
+
+  function requestStep(link, site, when, isAgain = false) {
+    return step("network", `Sends ${link.request}${isAgain ? " again" : ""}`, site, {
+      ...routeHandler(link.handler.file, link.handler.name),
+      when,
+      confidence: link.confidence,
+      reason: link.reason,
+    });
+  }
+
+  // For a call to `mutate`: the hook it comes from, with its options and what was filled in on the way.
+  function mutationOf(n, callee = target(n.expression)) {
+    const made = callee.query;
+    if (!made || queries.kindOf(made.hook) !== "mutation" || !made.hook.arguments[0]) return null;
+    const [options, more] = made.hook.arguments;
+    const find = (name) => withGiven(callee.captured, () => optionTarget(options, name));
+    const isFirst = !isOptions(options) && target(options).fn; // `useMutation(fn, options)`
+    const run = isFirst ? target(options) : find("mutationFn");
+    return { hook: made.hook, options, run, find: isFirst ? (name) => more && optionTarget(more, name) : find };
+  }
+
+  // `mutate(values, { onSuccess })`, or `refetch()`.
+  function useOfQuery(n, callee, at, when, add) {
+    for (const arg of n.arguments) walk(arg, when, add);
+    const children = [];
+    const inner = (s) => s && (s.kind !== "call" || s.children.some((c) => !c.weak)) && children.push(s);
+    const made = callee.query;
+    if (made && !/^mutate(Async)?$/.test(made.name)) return query(made.hook, at, when, add);
+    const mutation = mutationOf(n, callee);
+    if (!mutation) {
+      const why = "which mutation this runs cannot be read from the code";
+      return add(step("gap", `Not followed: ${why}`, siteOf(at), { when, weak: true }));
+    }
+    const here = n.arguments[1];
+    withGiven(callee.captured, () => {
+      const run = (t, name, moment) => t && inner(into(t.fn, `${name} runs`, at, moment, t.captured, t.sure));
+      const then = (name, moment) => {
+        run(mutation.find(name), name, moment);
+        if (here) run(optionTarget(here, name), name, moment);
+      };
+      run(mutation.find("onMutate"), "onMutate", []);
+      if (isOptions(mutation.options)) inner(sentBy(mutation.options, "mutationFn", "mutationFn runs", at, []));
+      else if (mutation.run?.fn) inner(asks(mutation.run, "mutationFn runs", at, []));
+      then("onSuccess", []);
+      then("onError", ["something fails"]);
+      then("onSettled", []);
+    });
+    if (children.length)
+      add(step("call", `${label(at)} runs the mutation`, siteOf(at), { to: siteOf(mutation.hook), children, when }));
+  }
+
+  // `invalidateQueries({ queryKey })`: every query with that key loads again, when something on the screen uses it.
+  function queryAgain(n, at, when, add) {
+    for (const arg of n.arguments) walk(arg, when, add);
+    const { found, why, isOnlyMarked } = queries.loadedAgain(n);
+    if (isOnlyMarked) return;
+    const seen = new Set();
+    const more = { confidence: "likely", reason: "only if something on the screen uses this data" };
+    for (const { entry, requests } of found) {
+      const steps = requests.map(({ link }) => requestStep(link, siteOf(at), when, true));
+      if (!steps.length && entry.fn && !running.has(entry.fn)) {
+        const s = into(entry.fn, "queryFn runs again", at, when);
+        if (s.children.some((c) => !c.weak)) steps.push(s);
+      }
+      for (const s of steps) {
+        const key = `${s.title} ${s.to && place(s.to)}`;
+        if (seen.has(key)) continue; // hooks with one key send one request
+        seen.add(key);
+        add({ ...s, ...more });
+      }
+    }
+    if (why) add(step("gap", `Not followed: ${why}`, siteOf(at), { when }));
+  }
+
+  // A key that is all plain text, so that two hooks can be known to share one answer.
+  function literalKey(key) {
+    if (!key || !ts.isArrayLiteralExpression(key) || !key.elements.every(ts.isStringLiteralLike)) return null;
+    return `query ${key.getText()}`;
   }
 
   // For a call to SWR's `mutate`, `setSize` or `trigger`: {hooks} it makes load, and whether it may be none of them.
@@ -519,12 +705,18 @@ export function openTrace(ts, sys, code, facts) {
   // {fn} for one of our functions, {convex} for a Convex function, {passed} for a parameter nobody filled in. A function
   // also comes with the server {action} it is, and what it {captured}.
   function target(n, isNew = false) {
+    const [learned, found] = asking(() => named(n, isNew));
+    return { ...found, ...learned, action: found.fn ? learned.action : null };
+  }
+
+  // The answer of *ask*, with what was learned on the way to it.
+  function asking(ask) {
     const outer = [sure, action, captured, skips];
     [sure, action, captured, skips] = [true, null, new Map(), 0];
-    const found = named(n, isNew);
-    const more = { action: found.fn ? action : null, captured, skips };
+    const found = ask();
+    const learned = { sure, action, captured, skips };
     [sure, action, captured, skips] = outer;
-    return { ...found, ...more };
+    return [learned, found];
   }
 
   // The same for `isNew ? create : update`: one answer for each, with the condition.
@@ -550,7 +742,7 @@ export function openTrace(ts, sys, code, facts) {
   function named(n, isNew) {
     const value = valueOf(n);
     if (!value) return {};
-    if (value.passed || value.swr) return value;
+    if (value.passed || value.swr || value.query) return value;
     if (ts.isClassLike(value)) {
       const maker = isNew && value.members.find((m) => ts.isConstructorDeclaration(m) && m.body);
       return maker ? { fn: maker, sure } : {};
@@ -595,7 +787,8 @@ export function openTrace(ts, sys, code, facts) {
     }
     if (!ts.isCallExpression(n)) return null;
 
-    if (swr.kindOf(n)) return n;
+    if (swr.kindOf(n) || queries.isHook(n)) return n;
+    if (queries.kindOf(n) === "options") return next(n.arguments[0]);
     const name = calledName(n);
     const text = name ? label(name) : "";
     if (KEEPS_FUNCTION.test(text)) return next(n.arguments[0]);
@@ -705,6 +898,7 @@ export function openTrace(ts, sys, code, facts) {
 
   function field(object, name, next, depth) {
     if (swr.kindOf(object)) return { swr: { hook: object, name } };
+    if (queries.isHook(object)) return FROM_QUERY.test(name) ? { query: { hook: object, name } } : null;
     if (!ts.isObjectLiteralExpression(object)) return null;
     for (const p of [...object.properties].reverse()) {
       if (ts.isSpreadAssignment(p)) {
