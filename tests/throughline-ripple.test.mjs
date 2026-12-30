@@ -71,7 +71,7 @@ console.log(price);
   assert.deepEqual(second.because, first.site);
 });
 
-test("A return line reaches the callers", () => {
+test("A return line reaches the callers, and what they do with it", () => {
   const repo = new Repo();
   repo.file(
     "a.ts",
@@ -82,11 +82,15 @@ function g() {
   f();
 }
 g();
+const twice = f() * 2;
+console.log(twice);
 `,
   );
+  // g ignores what f gives back, so the callers of g are not affected.
   assert.deepEqual(repo.hits("a.ts", "return 1"), [
     ["f();", 1],
-    ["g();", 2],
+    ["const twice = f() * 2;", 1],
+    ["console.log(twice);", 2],
   ]);
 });
 
@@ -193,7 +197,10 @@ const b = show(2);
 export { a, b };
 `,
   );
-  assert.deepEqual(repo.hits("a.ts", "const mine"), [["const a = show(mine);", 1]]);
+  assert.deepEqual(repo.hits("a.ts", "const mine"), [
+    ["const a = show(mine);", 1],
+    ["return x;", 2],
+  ]);
 });
 
 test("A convex function reaches the code that calls it", () => {
@@ -346,7 +353,8 @@ remove();
   );
   assert.deepEqual(repo.hits("a.ts", "const add"), [
     ["add,", 1],
-    ["add();", 2],
+    ["const { add, remove } = useGoals();", 2],
+    ["add();", 3],
   ]);
 });
 
@@ -600,4 +608,223 @@ console.log(rate, "` +
   }
   assert.deepEqual(repo.hits("a.ts", "import"), [['console.log(rate, "a");', 1]]);
   assert.deepEqual(repo.hits("rate.ts", "rate = 2").length, 2);
+});
+
+// ---- Which part changed ----
+
+test("Only code that uses the changed field is affected", () => {
+  const repo = new Repo();
+  repo.file(
+    "a.ts",
+    `export function rows(list: { n: number; s: string }[]) {
+  return list.map((x) => ({
+    spent: x.n * 2,
+    name: x.s,
+  }));
+}
+`,
+  );
+  repo.file(
+    "b.ts",
+    `import { rows } from "./a";
+const all = rows([]);
+console.log(all.length);
+console.log(all[0].name);
+const total = all.reduce((sum, row) => sum + row.spent, 0);
+for (const row of all) {
+  console.log(row.name);
+  console.log(row.spent);
+}
+console.log(total);
+export {};
+`,
+  );
+  assert.deepEqual(repo.hits("a.ts", "spent: x.n"), [
+    ["const all = rows([]);", 1],
+    ["const total = all.reduce((sum, row) => sum + row.spent, 0);", 2],
+    ["console.log(row.spent);", 2],
+    ["console.log(total);", 3],
+  ]);
+});
+
+test("A field put into an object in a list is found again", () => {
+  const repo = new Repo();
+  repo.file("tsconfig.json", CONFIG.replace('"strict"', '"target": "es2022", "strict"'));
+  repo.file(
+    "a.ts",
+    `const found = new Map<string, { kids: { name: string }[] }>();
+const name = "x";
+found.get("a")!.kids.push({ name });
+for (const [key, value] of found) {
+  console.log(key);
+  console.log(value.kids[0].name);
+}
+export {};
+`,
+  );
+  assert.deepEqual(repo.hits("a.ts", "const name"), [
+    ['found.get("a")!.kids.push({ name });', 1],
+    ["console.log(value.kids[0].name);", 2],
+  ]);
+});
+
+test("Choosing between two objects is where it stops", () => {
+  const repo = new Repo();
+  repo.file(
+    "a.ts",
+    `const big = 1;
+const pick = big > 0 ? { a: 1 } : { a: 2 };
+const label = big > 0 ? "yes" : "no";
+console.log(pick.a);
+console.log(label);
+export {};
+`,
+  );
+  assert.deepEqual(repo.hits("a.ts", "const big"), [
+    ["const pick = big > 0 ? { a: 1 } : { a: 2 };", 1],
+    ['const label = big > 0 ? "yes" : "no";', 1],
+    ["console.log(label);", 2],
+  ]);
+});
+
+test("A function that sorts things into kinds passes on what it checks", () => {
+  const repo = new Repo();
+  repo.file(
+    "a.ts",
+    `const spent = 1;
+function kind(n: number) {
+  if (n > 9) return "over";
+  return "ok";
+}
+const tone = kind(spent);
+console.log(tone);
+export {};
+`,
+  );
+  assert.deepEqual(repo.hits("a.ts", "const spent"), [
+    ["const tone = kind(spent);", 1],
+    ['if (n > 9) return "over";', 2],
+    ["console.log(tone);", 3],
+  ]);
+});
+
+test("What a hook depends on does not count as using the value", () => {
+  const repo = new Repo();
+  repo.file(
+    "a.tsx",
+    `declare function useMemo<T>(f: () => T, on: unknown[]): T;
+export function Page() {
+  const rate = 1;
+  const other = useMemo(
+    () => 5,
+    [rate],
+  );
+  const cost = useMemo(() => rate * 2, []);
+  return <p>{cost}</p>;
+}
+`,
+  );
+  assert.deepEqual(repo.hits("a.tsx", "const rate"), [
+    ["const cost = useMemo(() => rate * 2, []);", 1],
+    ["return <p>{cost}</p>;", 2],
+  ]);
+});
+
+test("Context carries the value to the components that read it", () => {
+  const repo = new Repo();
+  repo.file(
+    "auth.tsx",
+    `declare function createContext<T>(x: T): { Provider: (p: { value: T }) => null };
+declare function useContext<T>(x: { Provider: (p: { value: T }) => null }): T;
+const Auth = createContext({ user: "", token: "" });
+export function AuthProvider() {
+  const token = "t";
+  return <Auth.Provider value={{ user: "u", token }} />;
+}
+export const useAuth = () => useContext(Auth);
+`,
+  );
+  repo.file(
+    "page.tsx",
+    `import { useAuth } from "./auth";
+export function Page() {
+  const auth = useAuth();
+  return (
+    <div>
+      <i>{auth.user}</i>
+      <b>{auth.token}</b>
+    </div>
+  );
+}
+`,
+  );
+  const hits = repo.hits("auth.tsx", "const token").map(([text]) => text);
+  assert.ok(hits.includes("<b>{auth.token}</b>"));
+  assert.ok(!hits.includes("<i>{auth.user}</i>"));
+});
+
+test("The body of a request reaches the route that reads it", () => {
+  const repo = new Repo();
+  repo.file(
+    "app/api/items/route.ts",
+    `export async function POST(request: Request) {
+  const { title, note } = await request.json();
+  console.log(note);
+  console.log(title);
+  return Response.json({ ok: true });
+}
+`,
+  );
+  repo.file(
+    "app/page.tsx",
+    `export async function save() {
+  const title = "x";
+  await fetch("/api/items", { method: "POST", body: JSON.stringify({ title }) });
+}
+`,
+  );
+  const hits = repo.hits("app/page.tsx", "const title").map(([text]) => text);
+  assert.ok(hits.includes("console.log(title);"));
+  assert.ok(!hits.includes("console.log(note);"));
+});
+
+test("Stored data reaches the places that read it, and stops there", () => {
+  const repo = new Repo();
+  repo.file(
+    "item.ts",
+    `import mongoose from "mongoose";
+const itemSchema = new mongoose.Schema({
+  title: { type: String },
+  note: { type: String },
+});
+export const Item = mongoose.model("Item", itemSchema);
+`,
+  );
+  repo.file(
+    "a.ts",
+    `import { Item } from "./item";
+export async function rename() {
+  const title = "x";
+  await Item.create({ title });
+}
+export async function show() {
+  const item = await Item.findOne({});
+  console.log(item.note);
+  const shown = item.title;
+  console.log(shown);
+}
+`,
+  );
+  const effects = repo.result("a.ts", "const title").effects;
+  assert.deepEqual(
+    effects.map((e) => [repo.text(e.site), e.confidence]),
+    [
+      ["await Item.create({ title });", "proven"],
+      ["const shown = item.title;", "likely"],
+    ],
+  );
+  assert.deepEqual(repo.hits("item.ts", "title: {"), [
+    ["const shown = item.title;", 1],
+    ["console.log(shown);", 2],
+  ]);
 });

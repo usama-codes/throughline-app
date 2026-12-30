@@ -19,11 +19,12 @@ export function openEngine(ts, files, libs, packages = {}) {
   const projects = projectsOf(ts, sys, Object.keys(files)).map((project) => {
     const code = openRepo(ts, sys, project);
     const facts = gatherFacts(ts, code, routes);
+    const trace = openTrace(ts, sys, code, facts);
     return {
       files: new Set(project.files),
       facts,
-      trace: openTrace(ts, sys, code, facts),
-      ripple: openRipple(ts, code, facts),
+      trace,
+      ripple: openRipple(ts, code, facts, trace.known),
     };
   });
   const projectWith = (file) => projects.find((project) => project.files.has(full(file)));

@@ -44,6 +44,15 @@ export function openTrace(ts, sys, code, facts) {
     trace: (file, line) => traceFrom(startAt(file, line)),
     actions,
     pages: () => [...pagesShowing()].map(([source, pages]) => [siteOf(source).file, pages]),
+    // What ripple.mjs needs to know about calls, so that both follow the same connections.
+    known: {
+      target,
+      refIn,
+      exported,
+      stored: storedAt,
+      links: (call) => links.get(call),
+      handler: (ref) => convexHandler(exportedValue(...ref.split("#"))),
+    },
   };
 
   // ---- The answer ----

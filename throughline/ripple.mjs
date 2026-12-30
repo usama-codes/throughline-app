@@ -1,16 +1,45 @@
-// Ripple: follow what is on one line to everything it could affect, using TypeScript's own "find references".
+// Ripple: follow what is on one line to everything it could affect.
+//
+// A change is a value plus a *path* to the part of it that changed: `["spent"]` after editing `spent: 1` in an object,
+// `["[]", "spent"]` once that object is in a list, `[]` when all of it changed. Reading `row.limit` then drops the
+// change, and reading `row.spent` uses it. Steps in a path:
+//
+//   "name"  a field          "[]"  any item of a list or map        "#1"  the item at one place in a list
+//   "()"    what calling it gives        "!"  what it does when called, not what it gives
+//
+// Going into a function remembers the call, so its result comes back to that call and not to every other one.
 
 import { full, short } from "./paths.mjs";
 
 const MAX_EFFECTS = 300;
+const MAX_WORK = 20000;
+const MAX_PATH = 8;
+const MAX_CALLS = 6;
 const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[jt]sx?$/;
 
-export function openRipple(ts, code, facts) {
+// What library calls do with what they are called on, or given.
+const SAME =
+  /^(filter|sort|slice|reverse|concat|toSorted|toReversed|toSpliced|splice|flat|values|lean|exec|select|populate|toObject|toJSON|clone|json|withIndex|withSearchIndex|order|collect|take|limit|skip|catch|finally|parse|entries)$/;
+const ONE_ITEM = /^(find|findLast|at|pop|shift|get|first|unique)$/;
+const GIVES_ITEMS = /^(map|forEach|filter|find|findIndex|findLast|findLastIndex|some|every|flatMap|sort|toSorted)$/;
+const FLATTENS = /^(join|toString|includes|indexOf)$/;
+const ADDS_ITEM = /^(push|unshift|add|set)$/;
+const HANDS_BACK =
+  /^(useCallback|memo|forwardRef|cache|useEffectEvent|useDeferredValue|freeze|structuredClone|stringify|parse|resolve|json|from|query|internalQuery|mutation|internalMutation|action|internalAction)$/;
+const RUNS_ONLY = /^(useEffect|useLayoutEffect|forEach|setTimeout|setInterval|describe|it|test)$/;
+const HAS_DEPENDENCIES = /^(useEffect|useLayoutEffect|useMemo|useCallback|useImperativeHandle)$/;
+const READS_LIST = /^(query|find)$/;
+const READS_ONE = /^(get|findOne|findById|findOneAnd\w+|findByIdAnd\w+)$/;
+
+export function openRipple(ts, code, facts, known) {
   const { service, program, checker, label, imported, functionName, siteOf, isOurs, nodeAt, callAt } = code;
+  const Kind = ts.SyntaxKind;
   const convexCalls = new Map(); // "convex/goals.ts#create" -> its uses
   for (const [use, target] of code.convexRefs()) convexCalls.set(target, [...(convexCalls.get(target) || []), use]);
 
   const looked = new Map(); // name -> its uses, kept between questions
+  let isArrived = false; // whether what is being followed came to the screen from the server
+  let reads = null; // table -> the calls that read it
   let asked, effects, followed, queue, complete; // "file:line" -> effect, and what the current question has followed
 
   return { ripple };
@@ -18,16 +47,13 @@ export function openRipple(ts, code, facts) {
   function ripple(file, line) {
     asked = { file, line };
     [effects, followed, queue, complete] = [new Map(), new Set(), [], true];
-    const { names, node } = onLine();
-    for (const name of names) {
-      const isField =
-        ts.isPropertySignature(name.parent) || ts.isPropertyDeclaration(name.parent) || tableOfField(name);
-      follow(name, null, 1, "proven", Boolean(isField));
+    const { names, node, starts } = onLine();
+    const from = { because: null, distance: 1, confidence: "proven" };
+    for (const start of starts) follow({ ...start, isArrived: comesFromServer(start.name) }, from);
+    for (let work = 0; queue.length && complete; work++) {
+      if (work > MAX_WORK) complete = false;
+      else spread(queue.shift());
     }
-    // A line that names nothing, such as `return x`, or a field inside a larger value, changes what surrounds it.
-    if (node) for (const next of climb(node).follow) follow(next, null, 1, "proven");
-    while (queue.length && complete) spread(queue.shift()); // once the list is full, nothing more can be added
-
     const sorted = [...effects.values()].sort((a, b) => a.distance - b.distance);
     const targets = names.length ? names.map(label) : node ? [node.getText().split("\n")[0].trim()] : [];
     return { targets, effects: sorted, complete };
@@ -36,32 +62,62 @@ export function openRipple(ts, code, facts) {
   // ---- What is on the line ----
 
   function onLine() {
+    const nothing = { names: [], node: null, starts: [] };
+    const n = outermost();
+    if (!n) return nothing;
+    const named = (names) => ({ names, node: null, starts: names.map((name) => ({ name, path: [] })) });
+    if (ts.isVariableStatement(n)) return named(n.declarationList.declarations.flatMap((d) => bound(d.name)));
+    if (ts.isImportDeclaration(n)) return named(imported(n));
+    if (ts.isParameter(n) || ts.isBindingElement(n)) return named(bound(n.name));
+    if (ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isEnumMember(n))
+      return { names: [n.name], node: null, starts: [{ member: n.name, path: [], setters: true }] };
+    if (ts.isPropertyAssignment(n) && tableOfField(n.name))
+      return { names: [n.name], node: n, starts: [{ member: n.name, path: [], setters: true }] };
+    if (ts.isPropertyAssignment(n) && modelOfField(n))
+      return { names: [n.name], node: n, starts: [{ table: modelOfField(n), path: [label(n.name)] }] };
+    if (n.name && ts.isIdentifier(n.name) && isDeclaration(n) && !ts.isObjectLiteralExpression(n.parent))
+      return named([n.name]);
+    const names = ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n) ? [n.name] : [];
+    return { names, node: n, starts: changedBy(n).filter((start) => !start.isNothing) };
+  }
+
+  function outermost() {
     const source = program.getSourceFile(full(asked.file));
-    const nothing = { names: [], node: null };
-    if (!source || asked.line < 1 || asked.line > source.getLineStarts().length) return nothing;
+    if (!source || asked.line < 1 || asked.line > source.getLineStarts().length) return null;
     const from = source.getLineStarts()[asked.line - 1];
     const text = source.text.slice(from).split("\n")[0];
+    if (!text.trim()) return null;
     const first = from + text.length - text.trimStart().length;
-    if (!text.trim()) return nothing;
-    let outermost = null;
+    let found = null;
     (function look(n) {
-      if (outermost || n.end <= first) return;
-      if (n.getStart(source) === first && !ts.isSourceFile(n) && n.kind !== ts.SyntaxKind.SyntaxList) outermost = n;
+      if (found || n.end <= first) return;
+      if (n.getStart(source) === first && !ts.isSourceFile(n) && n.kind !== Kind.SyntaxList) found = n;
       else ts.forEachChild(n, look);
     })(source);
-    if (!outermost) return nothing;
+    if (found || !/^\??\./.test(text.trim())) return found;
+    // `.filter(...)` on a line of its own.
+    const name = nodeAt(source.fileName, first + text.trim().search(/\w/));
+    const call = name?.parent.parent;
+    return call && ts.isCallExpression(call) && call.expression === name.parent ? call : (name?.parent ?? null);
+  }
 
-    let n = outermost;
-    if (ts.isVariableStatement(n))
-      return { names: n.declarationList.declarations.flatMap((d) => bound(d.name)), node: null };
-    if (ts.isImportDeclaration(n)) return { names: imported(n), node: null };
-    if (ts.isExpressionStatement(n) && isAssignment(n.expression))
-      return { names: [nameOf(n.expression.left)].filter(Boolean), node: null };
-    if (ts.isParameter(n) || ts.isBindingElement(n)) return { names: bound(n.name), node: null };
-    if (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) return { names: [n.name], node: n };
-    if (ts.isMethodDeclaration(n) && ts.isObjectLiteralExpression(n.parent)) return { names: [], node: n };
-    if (n.name && ts.isIdentifier(n.name) && isDeclaration(n)) return { names: [n.name], node: null };
-    return { names: [], node: n };
+  // What changes when the code of *n*, which is not a declaration, changes.
+  function changedBy(n) {
+    if (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n))
+      return climb(n.initializer || n.name, [], [], true).follow;
+    if (ts.isMethodDeclaration(n)) return climb(n, [], [], true).follow;
+    if (ts.isJsxAttribute(n)) return n.initializer ? climb(n.initializer, [], [], true).follow : [];
+    if (ts.isExpressionStatement(n)) {
+      const inner = ts.isAwaitExpression(n.expression) ? n.expression.expression : n.expression;
+      if (isAssignment(inner)) return climb(inner.right, [], [], true).follow;
+      const args = ts.isCallExpression(inner) ? [...inner.arguments] : [];
+      const given = args.filter((a) => !ts.isFunctionLike(a)).flatMap((a) => climb(a, [], [], true).follow);
+      return [...given, ...behaviour(n)];
+    }
+    if (ts.isReturnStatement(n)) return n.expression ? climb(n.expression, [], [], true).follow : behaviour(n);
+    if (ts.isIfStatement(n)) return [...climb(n.expression, [], [], true).follow, ...behaviour(n)];
+    if (ts.isStatement(n)) return behaviour(n);
+    return climb(n, [], [], true).follow;
   }
 
   function isDeclaration(n) {
@@ -91,40 +147,114 @@ export function openRipple(ts, code, facts) {
     );
   }
 
-  function nameOf(n) {
-    return ts.isIdentifier(n) ? n : ts.isPropertyAccessExpression(n) ? n.name : null;
-  }
-
   // ---- Following ----
 
-  // *setters*: also report the places that give a field its value, for a change to the field itself.
-  function follow(name, because, distance, confidence, setters = false) {
-    const key = name.getSourceFile().fileName + ":" + name.getStart();
-    if (followed.has(key)) return;
-    followed.add(key);
-    queue.push({ name, because, distance, confidence, setters });
+  // *next* is one of: {name} a variable or function, {member} a field or method wherever it is used, {call} a call whose
+  // result changed, {table} stored data. *path* is the changed part of it.
+  function follow(next, { because, distance, confidence }) {
+    const path = next.path.slice(0, MAX_PATH);
+    const calls = next.calls || [];
+    const node = next.name || next.member || next.call;
+    const place = node ? node.getSourceFile().fileName + ":" + node.getStart() + ":" + node.end : next.table;
+    const start = `${place} ${calls.map((c) => c.call.pos).join()} `;
+    // Once all of something is known to change, its parts say nothing new.
+    for (let i = 0; i <= path.length; i++) if (followed.has(start + path.slice(0, i).join("."))) return;
+    followed.add(start + path.join("."));
+    const item = { ...next, path, calls, because, distance, confidence: next.unsure ? "likely" : confidence };
+    const later = queue.findIndex((other) => other.distance > distance);
+    queue.splice(later < 0 ? queue.length : later, 0, item);
   }
 
-  function spread({ name, because, distance, confidence, setters }) {
-    const fileName = name.getSourceFile().fileName;
-    for (const used of references(name))
-      if (setters || !isSetter(used)) reach(used, name, because, distance, confidence);
-    for (const used of receivedUses(name)) reach(used, name, because, distance, confidence);
-    if (setters) for (const used of schemaFieldUses(name)) reach(used, name, because, distance, confidence);
-    const owner = short(fileName);
-    if (!isTopLevel(name)) return;
-    for (const call of convexCalls.get(`${owner}#${label(name)}`) || []) {
-      reach(call, name, because, distance, confidence, `${label(name)} is called here through Convex`);
+  function spread(item) {
+    const { path, setters } = item;
+    if (item.table)
+      return tableReads(item.table).forEach((read) => reach(read.call, read.call, [...read.path, ...path], item));
+    if (item.call) return reach(item.call, item.call, path, item, item.why);
+    const name = item.name || item.member;
+    if (item.member) {
+      const uses = [...references(name), ...(setters ? schemaFieldUses(name) : [])];
+      for (const used of uses) reachMember(used, item);
+      return;
     }
+    const symbol = symbolOf(name);
+    for (const used of references(name))
+      if (symbolOf(used) === symbol && !isBefore(used, item)) reach(used, used, path, item);
+    if (!isTopLevel(name)) return;
+    const owner = short(name.getSourceFile().fileName);
+    for (const use of convexCalls.get(`${owner}#${label(name)}`) || [])
+      reach(use, use, path, item, `${label(name)} is called here through Convex`);
     for (const link of facts.links) {
       if (link.handler.file !== owner || link.handler.name !== label(name)) continue;
       const call = callAt(link.site);
-      if (call) reach(call, name, because, distance, link.confidence === "likely" ? "likely" : confidence, link.reason);
+      const result = path[0] === "!" ? path : take(path, "()");
+      const doubt = link.confidence === "likely" ? { ...item, confidence: "likely" } : item;
+      if (call && result) reach(call, call, result, doubt, link.reason);
     }
   }
 
-  // Everything that a change to *name* touches. Changing an import touches only its own file. A name that belongs to a
-  // library, such as React's `className`, is shared by code that has nothing else in common, so it is not followed.
+  // A field or method found by its name: `x.field`, `{ field: 1 }`, `<Card field={1} />` or `{ field } = x`.
+  function reachMember(used, item) {
+    const parent = used.parent;
+    const isSet =
+      (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isJsxAttribute(parent)) &&
+      parent.name === used;
+    if (isSet) {
+      if (item.setters) recordAt(used, item, `${label(used)} is set`);
+    } else if (ts.isBindingElement(parent)) {
+      for (const next of bind(parent.name, item.path)) follow({ ...next, calls: [] }, item);
+    } else if (ts.isPropertyAccessExpression(parent) && parent.name === used) {
+      if (!isOverwritten(parent)) reach(used, parent, item.path, item);
+    } else if (ts.isEnumMember(parent) || !isDeclaration(parent)) reach(used, used, item.path, item);
+  }
+
+  // *node* gives a value whose *path* part changed: record what that does at *used*, then follow it further.
+  function reach(used, node, path, item, why) {
+    const parent = used.parent;
+    if (ts.isImportSpecifier(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent)) return;
+    if (ts.isExportSpecifier(parent) || ts.isExportAssignment(parent)) return;
+    if (parent.name === used && isDeclaration(parent)) return;
+    if (ts.isBindingElement(parent) && parent.initializer !== used) return;
+    if (isOverwritten(node)) return;
+    const last = item.calls.at(-1);
+    const calls = last && !ts.findAncestor(used, (n) => n === last.fn) ? [] : item.calls;
+    isArrived = item.isArrived;
+    const next = climb(node, path, calls);
+    if (next.isNothing && !why) return;
+    const isQuiet = next.isCarried && !why;
+    const what = ts.isCallExpression(used)
+      ? `the result of ${calledText(used) || "this call"}`
+      : next.part || label(used);
+    // A result coming back to a call that is already listed is the same step, not one more.
+    const isListed = item.call && effects.has(`${siteOf(used).file}:${siteOf(used).line}`);
+    const here = isQuiet ? item.because : recordAt(used, item, why || `${what} ${next.text}`);
+    if (!isQuiet && !here) return;
+    // Stored data can be read anywhere, much later: name the places that use it, but do not go on from there.
+    if (item.isStored && !isQuiet && !why && !next.isHandedOn) return;
+    const from = {
+      because: here,
+      distance: item.distance + (isQuiet || isListed ? 0 : 1),
+      confidence: item.confidence,
+    };
+    const arrived = item.isArrived || Boolean(why);
+    for (const n of next.follow) follow({ isStored: item.isStored, isArrived: arrived, ...n }, from);
+  }
+
+  function recordAt(used, { because, distance, confidence }, reason) {
+    const site = siteOf(used);
+    if (site.file === asked.file && site.line === asked.line) return site;
+    const key = `${site.file}:${site.line}`;
+    if (effects.has(key)) return site;
+    if (effects.size >= MAX_EFFECTS) {
+      complete = false;
+      return null;
+    }
+    const test = TEST_FILE.test(site.file);
+    effects.set(key, { site, function: enclosingName(used), distance, confidence, reason, because, test });
+    return site;
+  }
+
+  // Everything that names *name*. Changing an import touches only its own file. A name that belongs to a library is
+  // shared by code that has nothing else in common, so it is not followed.
   function references(name) {
     if (looked.has(name)) return looked.get(name);
     const source = name.getSourceFile();
@@ -146,170 +276,709 @@ export function openRipple(ts, code, facts) {
     return /\/node_modules\/|\/typescript\/lib\//.test(fileName);
   }
 
-  function isLibraryName(name) {
-    let symbol = checker.getSymbolAtLocation(name);
-    if (ts.isJsxAttribute(name.parent))
-      symbol = checker.getContextualType(name.parent.parent)?.getProperty(label(name));
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  // The variable a name stands for: in `{ spent }` that is the variable, not the field.
+  function symbolOf(n) {
+    const parent = n.parent;
+    const symbol =
+      ts.isShorthandPropertyAssignment(parent) && parent.name === n
+        ? checker.getShorthandAssignmentValueSymbol(parent)
+        : checker.getSymbolAtLocation(n);
+    return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  }
+
+  // After `x.a = 1`, only later code sees the change, unless it runs in a loop or in another function.
+  function isBefore(used, { since }) {
+    if (!since || used.pos > since.pos || used.getSourceFile() !== since.getSourceFile()) return false;
+    const around = (n) => ts.findAncestor(n, (a) => ts.isFunctionLike(a) || ts.isIterationStatement(a, false));
+    return around(used) === around(since) && !(around(since) && ts.isIterationStatement(around(since), false));
+  }
+
+  // ---- Paths ----
+
+  // The changed part of `value.key`, or null when the change is elsewhere in the value.
+  function take(path, key) {
+    if (!path.length) return path;
+    const [head] = path;
+    if (head === key || (isItem(head) && isItem(key) && (head === "[]" || key === "[]"))) return path.slice(1);
+    return null;
+  }
+
+  function isItem(step) {
+    return step === "[]" || /^#\d+$/.test(step);
+  }
+
+  // The names a pattern such as `{ a, b: [c] }` gives to the changed part.
+  function bind(pattern, path) {
+    if (ts.isIdentifier(pattern)) return [{ name: pattern, path }];
+    const elements = pattern.elements.filter(ts.isBindingElement);
+    if (ts.isArrayBindingPattern(pattern)) {
+      return elements.flatMap((e) => {
+        const inner = e.dotDotDotToken ? path : take(path, `#${pattern.elements.indexOf(e)}`);
+        return inner ? bind(e.name, inner) : [];
+      });
+    }
+    const taken = new Set(elements.filter((e) => !e.dotDotDotToken).map((e) => label(e.propertyName || e.name)));
+    return elements.flatMap((e) => {
+      const inner = e.dotDotDotToken ? (taken.has(path[0]) ? null : path) : take(path, label(e.propertyName || e.name));
+      return inner ? bind(e.name, inner) : [];
+    });
+  }
+
+  // Where `a.b.c = value` or `a.b.push(value)` puts the value: {name: a, path: ["b", "c"]}. When `a` was itself taken
+  // out of something, that holds the value too.
+  function holders(n, path, depth = 0) {
+    n = ts.skipOuterExpressions(n);
+    if (depth > 5) return [];
+    if (ts.isPropertyAccessExpression(n)) {
+      if (n.expression.kind === Kind.ThisKeyword) return [{ member: n.name, path }];
+      return holders(n.expression, [label(n.name), ...path], depth);
+    }
+    if (ts.isElementAccessExpression(n)) return holders(n.expression, [keyOf(n.argumentExpression), ...path], depth);
+    if (ts.isCallExpression(n) && ONE_ITEM.test(calledText(n)) && ts.isPropertyAccessExpression(n.expression))
+      return holders(n.expression.expression, ["[]", ...path], depth);
+    if (!ts.isIdentifier(n)) return [];
+    const declaration = symbolOf(n)?.valueDeclaration;
+    if (!declaration || !isOurs(declaration.getSourceFile().fileName)) return [];
+    const own = declaration.name && ts.isIdentifier(declaration.name) ? [{ name: declaration.name, path }] : [];
+    if (!path.length || !ts.isVariableDeclaration(declaration)) return own;
+    const loop = declaration.parent.parent;
+    if (ts.isForOfStatement(loop)) return [...own, ...holders(loop.expression, ["[]", ...path], depth + 1)];
+    const { initializer } = declaration;
+    return initializer ? [...own, ...holders(initializer, path, depth + 1)] : own;
+  }
+
+  function keyOf(n) {
+    return ts.isStringLiteralLike(n) ? n.text : ts.isNumericLiteral(n) ? `#${n.text}` : "[]";
+  }
+
+  function isOverwritten(n) {
+    let top = n;
+    while (
+      ts.isPropertyAccessExpression(top.parent) &&
+      top.parent.expression === top &&
+      !ts.isCallExpression(top.parent.parent)
+    )
+      top = top.parent;
+    const parent = top.parent;
+    return isAssignment(parent) && parent.left === top && parent.operatorToken.kind === Kind.EqualsToken;
+  }
+
+  // ---- What a value changes ----
+
+  // Walk outwards from *from*, whose *path* part changed, to the first things that change with it.
+  //   follow: what to look at next          text: what happens to the value, in words
+  //   isNothing: the change has no effect   isCarried: the changed part is only moved along inside something larger
+  // *isStart* is true for the line asked about, whose own code changed.
+  function climb(from, path, calls, isStart = false) {
+    let n = from;
+    let part = null; // `row.spent`, once the changed part has been taken out
+    const nothing = { isNothing: true, follow: [] };
+    const done = (text, follow = [], more = {}) => ({
+      text,
+      part,
+      follow: follow.map((next) => ({ calls, ...next })),
+      ...more,
+    });
+    let isInside = true; // until the changed part itself is used
+    let isUsed = false; // whether it has been
+    const moved = (text, follow) => done(text, follow, { isCarried: isInside, isHandedOn: !isUsed });
+
+    while (n.parent) {
+      const parent = n.parent;
+      isInside &&= path.length > 0;
+      isUsed ||= !path.length;
+      if (isWrapper(parent)) {
+        n = parent;
+        continue;
+      }
+      if (ts.isPropertyAccessExpression(parent) && parent.expression === n) {
+        const call = parent.parent;
+        const isCall = ts.isCallExpression(call) && call.expression === parent;
+        const inner = path.length ? take(path, label(parent.name)) : null;
+        if (inner) {
+          path = inner;
+          n = parent;
+          part = brief(parent) || part;
+          continue;
+        }
+        if (!isCall) {
+          if (path.length) return nothing;
+          part = brief(parent) || part;
+          n = parent;
+          continue;
+        }
+        const result = onReceiver(call, path, calls);
+        if (result.stored) return done(result.text, result.stored);
+        if (result.follow?.length && !result.path) return moved("is gone through", result.follow);
+        if (!result.path) return nothing;
+        if (result.follow?.length) {
+          const after = climb(call, result.path, calls);
+          const isBoth = !after.isNothing;
+          return {
+            text: isBoth ? after.text : "is gone through",
+            follow: [...result.follow.map((next) => ({ calls, ...next })), ...after.follow],
+            isCarried: isInside && (!isBoth || after.isCarried),
+          };
+        }
+        path = result.path;
+        n = call;
+        continue;
+      }
+      if (ts.isElementAccessExpression(parent)) {
+        if (parent.expression === n) {
+          const key = keyOf(parent.argumentExpression);
+          const inner = take(path, key) ?? (key === "[]" ? path.slice(1) : null);
+          if (!inner) return nothing;
+          path = inner;
+        } else if (path.length) return nothing;
+        n = parent;
+        continue;
+      }
+
+      // Put into something larger.
+      if (ts.isPropertyAssignment(parent)) {
+        path = parent.initializer === n ? [nameText(parent.name), ...path] : [];
+        n = parent.parent;
+        continue;
+      }
+      if (
+        ts.isShorthandPropertyAssignment(parent) ||
+        (ts.isMethodDeclaration(n) && ts.isObjectLiteralExpression(parent))
+      ) {
+        path = [nameText(n.name || n), ...path];
+        n = ts.isMethodDeclaration(n) ? parent : parent.parent;
+        continue;
+      }
+      if (ts.isSpreadAssignment(parent) || (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent))) {
+        n = parent.parent;
+        continue;
+      }
+      if (ts.isComputedPropertyName(parent)) {
+        path = [];
+        n = parent.parent.parent;
+        continue;
+      }
+      if (ts.isArrayLiteralExpression(parent)) {
+        const at = parent.elements.indexOf(n);
+        path = [parent.elements.slice(0, at).some(ts.isSpreadElement) ? "[]" : `#${at}`, ...path];
+        n = parent;
+        continue;
+      }
+
+      // Worked with.
+      if (ts.isBinaryExpression(parent)) {
+        const operator = parent.operatorToken.kind;
+        if (isAssignment(parent)) {
+          if (parent.left === n) return path.length ? nothing : done("is added to");
+          const isWhole = operator === Kind.EqualsToken;
+          const into = holders(parent.left, isWhole ? path : []).map((next) => ({ ...next, since: parent }));
+          return moved(`is stored in ${parent.left.getText()}`, into);
+        }
+        const keeps =
+          operator === Kind.QuestionQuestionToken ||
+          operator === Kind.BarBarToken ||
+          ((operator === Kind.AmpersandAmpersandToken || operator === Kind.CommaToken) && parent.right === n);
+        if (!keeps && path.length) return nothing;
+        if (operator === Kind.AmpersandAmpersandToken && !keeps && !isPlain(parent)) return done(chooses(parent));
+        n = parent;
+        continue;
+      }
+      if (ts.isConditionalExpression(parent)) {
+        if (parent.condition === n && path.length) return nothing;
+        if (parent.condition === n && !isPlain(parent)) return done(chooses(parent));
+        n = parent;
+        continue;
+      }
+
+      // Given a name.
+      if (
+        (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) &&
+        parent.initializer === n
+      ) {
+        const names = bind(parent.name, path);
+        if (!names.length) return nothing;
+        return moved(`is used to work out ${names.map((x) => label(x.name)).join(", ")}`, names);
+      }
+      if (ts.isForOfStatement(parent) && parent.expression === n) {
+        const item = take(path, "[]");
+        const isMap = typeName(n) === "Map"; // Going through a map gives pairs.
+        const inner = item && isMap ? ["#1", ...item] : item;
+        const list = parent.initializer;
+        if (!inner || !ts.isVariableDeclarationList(list)) return nothing;
+        return moved(
+          "is gone through",
+          list.declarations.flatMap((d) => bind(d.name, inner)),
+        );
+      }
+
+      // Called, or given to a call.
+      if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === n) {
+        if (path[0] === "!") return done("is called here");
+        const inner = take(path, "()");
+        if (!inner) return nothing;
+        isInside = false; // Each function on the way is named, so the chain can be read without gaps.
+        path = inner;
+        n = parent;
+        continue;
+      }
+      if (
+        ts.isCallExpression(parent) ||
+        ts.isNewExpression(parent) ||
+        (ts.isSpreadElement(parent) && ts.isCallExpression(parent.parent))
+      ) {
+        const call = ts.isSpreadElement(parent) ? parent.parent : parent;
+        const argument = ts.isSpreadElement(parent) ? parent : n;
+        const result = onArgument(call, call.arguments.indexOf(argument), path, calls, isStart);
+        if (result.isNothing) return nothing;
+        if (!result.path) return done(result.text, result.follow || [], { isCarried: result.isCarried && isInside });
+        path = result.path;
+        if (result.isLoud) isInside = false;
+        if (result.follow?.length) {
+          const after = climb(call, path, calls);
+          return {
+            text: result.text || after.text,
+            part,
+            follow: [...result.follow.map((next) => ({ calls, ...next })), ...after.follow],
+          };
+        }
+        n = call;
+        continue;
+      }
+
+      // Shown.
+      if (ts.isJsxAttribute(parent)) return onAttribute(parent, path, done);
+      if (ts.isJsxSpreadAttribute(parent)) {
+        const component = componentOf(parent.parent.parent.tagName);
+        return done("is used on screen", component ? propsOf(component, path) : []);
+      }
+      if (ts.isJsxExpression(parent)) {
+        if (ts.isJsxAttribute(parent.parent)) {
+          n = parent;
+          continue;
+        }
+        return path.every(isItem) ? done("is used on screen") : nothing;
+      }
+      if (ts.isJsxOpeningLikeElement(parent) || ts.isJsxClosingElement(parent)) return done("is shown here");
+      if ((ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) && parent.name === n) {
+        n = parent;
+        continue;
+      }
+
+      // Used as a type.
+      if (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent))
+        return done(`is part of the type ${label(parent.name)}`, [{ name: parent.name, path: [] }]);
+      if (ts.isTypeNode(parent) && !ts.isExpressionWithTypeArguments(parent)) {
+        if (path.length) return nothing;
+        const holder = ts.findAncestor(parent, (a) => ts.isInterfaceDeclaration(a) || ts.isTypeAliasDeclaration(a));
+        if (holder) return done(`is part of the type ${label(holder.name)}`, [{ name: holder.name, path: [] }]);
+        return done("is used as a type");
+      }
+
+      // Given back.
+      if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === n)) {
+        const fn = ts.findAncestor(parent, ts.isFunctionLike);
+        if (!fn) return nothing;
+        const out = leave(fn, path, calls, isStart);
+        if (out.follow) return moved(out.text, out.follow);
+        n = fn;
+        path = out.path;
+        continue;
+      }
+      if (
+        ts.isIfStatement(parent) ||
+        ts.isSwitchStatement(parent) ||
+        ts.isCaseClause(parent) ||
+        ts.isIterationStatement(parent, false)
+      ) {
+        if (path.length) return nothing;
+        const fn = ts.findAncestor(parent, ts.isFunctionLike);
+        const decides = fn && onlyNames(fn);
+        return done("decides what happens next", decides ? result(fn, [], calls) : []);
+      }
+      if (ts.isStatement(parent)) return path.length ? nothing : done("is used here");
+      if (path.length) {
+        // Text, sums and the like are not changed by a part of an object.
+        if (!ts.isExpression(parent)) return nothing;
+        if (!ts.isFunctionLike(parent)) return nothing;
+      }
+      n = parent;
+    }
+    return path.length ? nothing : done("is used here");
+  }
+
+  function isWrapper(n) {
     return (
-      Boolean(symbol?.declarations?.length) && symbol.declarations.every((d) => isLibrary(d.getSourceFile().fileName))
+      ts.isParenthesizedExpression(n) ||
+      ts.isAsExpression(n) ||
+      ts.isSatisfiesExpression(n) ||
+      ts.isNonNullExpression(n) ||
+      ts.isAwaitExpression(n)
     );
   }
 
-  // Where a component uses an attribute it was given, when the attribute's name belongs to a library.
-  function receivedUses(name) {
-    if (!ts.isJsxAttribute(name.parent) || !isLibraryName(name)) return [];
-    const component = componentOf(name.parent.parent.parent.tagName);
-    const [props] = component?.parameters || [];
-    if (!props) return [];
-    if (ts.isObjectBindingPattern(props.name)) {
-      return props.name.elements
-        .filter((e) => label(e.propertyName || e.name) === label(name))
-        .map((e) => e.propertyName || e.name);
+  function brief(n) {
+    const text = n.getText();
+    return text.length <= 40 && !text.includes("\n") ? text : null;
+  }
+
+  function nameText(name) {
+    return ts.isComputedPropertyName(name) ? "[]" : label(name);
+  }
+
+  // `list.map(...)`, `response.json()`: what the call gives when the thing before the dot changed.
+  function onReceiver(call, path, calls) {
+    const name = calledText(call);
+    const stored = known.stored(call, name);
+    if (stored && name === "save") {
+      return path.length
+        ? {
+            text: `is saved in ${stored[0].table}`,
+            stored: stored.map((s) => ({ table: s.table, path, unsure: true, isStored: true })),
+          }
+        : {};
     }
-    const uses = [];
-    (function look(n) {
-      const given = ts.isPropertyAccessExpression(n) && n.name.text === label(name) && ts.isIdentifier(n.expression);
-      if (given && checker.getSymbolAtLocation(n.expression)?.valueDeclaration === props) uses.push(n.name);
-      ts.forEachChild(n, look);
-    })(component);
-    return uses;
+    const items = name === "then" ? path : take(path, "[]");
+    const follow = [];
+    const [given] = call.arguments;
+    const callback = given && (ts.isFunctionLike(given) ? given : known.target(given).fn);
+    if (callback && items && (GIVES_ITEMS.test(name) || name === "reduce" || name === "then")) {
+      const at = name === "reduce" ? [1] : /[sS]ort/.test(name) ? [0, 1] : [0];
+      const inside = ts.isFunctionLike(given) ? calls : enter(calls, call, callback);
+      for (const i of at)
+        if (inside && callback.parameters[i])
+          follow.push(...bind(callback.parameters[i].name, items).map((next) => ({ ...next, calls: inside })));
+    }
+    if (GIVES_ITEMS.test(name) && !SAME.test(name) && !ONE_ITEM.test(name)) return { follow };
+    if (name === "reduce" || name === "then") return { follow };
+    if (!path.length) return { follow, path };
+    if (SAME.test(name)) return { follow, path };
+    if (ONE_ITEM.test(name)) return { follow, path: items };
+    if (FLATTENS.test(name)) return { path: [] };
+    return {};
+  }
+
+  // `cn(value)`, `save(value)`: what follows from argument number *i* of a call having changed.
+  function onArgument(call, i, path, calls) {
+    const name = calledText(call);
+    const owner = ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : null;
+    const argument = call.arguments[i];
+    if (HAS_DEPENDENCIES.test(name) && i > 0) return { isNothing: true };
+
+    if (path[0] === "handler") return { path: path.slice(1) }; // Convex: `query({ handler })`
+
+    const state = reactState(call.expression);
+    if (state) {
+      const value = ts.isFunctionLike(argument) ? take(path, "()") : path;
+      if (!value) return { isNothing: true };
+      return { text: `is stored in ${label(state)}`, follow: [{ name: state, path: value }] };
+    }
+    if (name === "useState") {
+      const value = path[0] === "()" ? path.slice(1) : path;
+      return { path: ["#0", ...value] };
+    }
+    if (name === "useRef") return { path: ["current", ...path] };
+    if (name === "useMemo") return path[0] === "!" ? { isNothing: true } : { path: take(path, "()") || [] };
+    if (name === "useContext" || name === "use")
+      return path[0] === "{context}" ? { path: path.slice(1) } : path.length ? { isNothing: true } : { path };
+
+    // Stored.
+    const stored = known.stored(call, name);
+    if (stored && stored[0].access === "write") return onWrite(call, i, path, stored);
+
+    if (stored) {
+      const shaped = path.findIndex((step) => /^\$(project|addFields|set|group)$/.test(step));
+      if (stored[0].op === "aggregate" && shaped >= 0 && path.length > shaped + 1)
+        return { path: ["[]", ...path.slice(shaped + 1)], isLoud: true };
+      return { text: `decides what is read from ${stored[0].table}` };
+    }
+
+    // Sent over the network.
+    if (known.refIn([argument])) return onReference(name, path);
+    const convex = known.refIn(call.arguments) || known.target(call.expression).convex;
+    if (convex && !/^use(Mutation|Action)$/.test(name)) {
+      if (isArrived) return { text: `is sent to ${convex.split("#")[1]} on Convex` };
+      const handler = known.handler(convex);
+      const inside = handler && enter(calls, call, handler);
+      const into = inside && handler.parameters[1] ? bind(handler.parameters[1].name, path) : [];
+      if (path.length && !into.length) return { isNothing: true };
+      return {
+        text: `is sent to ${convex.split("#")[1]} on Convex`,
+        follow: into.map((next) => ({ ...next, calls: inside })),
+      };
+    }
+    const sent = known.links(call);
+    const body = sent && i > 0 ? (/(^|\.)fetch$/.test(call.expression.getText()) ? take(path, "body") : path) : null;
+    const requested = body
+      ? sent.flatMap((link) => bodyOf(link)).map((read) => ({ call: read, path: body, calls: [] }))
+      : [];
+
+    // From the server to a form and back takes someone pressing save, so that is as far as this goes.
+    if (requested.length && isArrived) return { text: "is sent with this request" };
+
+    // Given to one of our own functions.
+    const fns = calledFunctions(call, calls);
+    if (fns.length) {
+      const into = fns.flatMap(({ fn, sure }) => {
+        const parameter = fn.parameters[i] || (fn.parameters.at(-1)?.dotDotDotToken && fn.parameters.at(-1));
+        const inside = enter(calls, call, fn);
+        if (!parameter || !inside) return [];
+        const value = parameter.dotDotDotToken ? ["[]", ...path] : path;
+        return bind(parameter.name, value).map((next) => ({ ...next, calls: inside, unsure: !sure }));
+      });
+      if (path.length && !into.length && !requested.length) return { isNothing: true };
+      return { text: `is passed to ${name || "a function"}`, follow: [...into, ...requested] };
+    }
+    if (requested.length || /(^|\.)fetch$/.test(call.expression.getText()))
+      return { text: "is sent with this request", follow: requested };
+
+    // Given to a library.
+    if (owner && ADDS_ITEM.test(name) && (name !== "set" || i === 1) && isList(owner)) {
+      const into = holders(owner, ["[]", ...path]).map((next) => ({ ...next, since: call }));
+      if (into.length) return { text: `is put in ${owner.getText().split("\n")[0]}`, follow: into };
+    }
+    if (path[0] === "!") {
+      if (HANDS_BACK.test(name)) return { path };
+      return { text: `runs in ${name || "a call"}`, follow: behaviour(call), isCarried: true };
+    }
+    if (path[0] === "()" && !HANDS_BACK.test(name)) {
+      const value = path.slice(1);
+      if (RUNS_ONLY.test(name)) return { isNothing: true };
+      if (name === "map") return { path: ["[]", ...value] };
+      if (name === "reduce" && ts.isFunctionLike(argument) && argument.parameters[0])
+        return { path: value, follow: bind(argument.parameters[0].name, value) };
+      if (/^(sort|toSorted)$/.test(name)) return { text: "decides the order" };
+      if (/^with\w*Index$/.test(name)) return { text: "decides what is read" };
+      if (/^(filter|find\w*|some|every)$/.test(name))
+        return isPlain(call) || name === "filter" ? { path: [] } : { text: "decides which one is used" };
+      return { path: value };
+    }
+    if (owner?.getText() === "Promise" && /^(all|allSettled)$/.test(name)) return { path };
+    if (owner?.getText() === "Object" && path.length) {
+      if (name === "values") return { path: ["[]", ...path.slice(1)] };
+      if (name === "entries") return { path: ["[]", "#1", ...path.slice(1)] };
+      if (name === "assign") return { path };
+      return { isNothing: true };
+    }
+    if (ts.isNewExpression(call)) {
+      if (name === "Map" && path[0] === "[]")
+        return path[1] === "#0" ? { path: [] } : { path: ["[]", ...path.slice(2)] };
+      if (path.length) return { path };
+    }
+    if (HANDS_BACK.test(name)) {
+      return i === 0 ? { path } : { isNothing: true };
+    }
+    return { path: [], text: path.length ? `is given to ${name || "a call"}` : null };
+  }
+
+  function onReference(name, path) {
+    if (/^use(Mutation|Action)$/.test(name)) return { path };
+    if (path[0] === "!") return { text: "is called here" };
+    const inner = take(path, "()");
+    return inner ? { path: inner } : { isNothing: true };
+  }
+
+  function onWrite(call, i, path, stored) {
+    const isValue =
+      i === call.arguments.length - 1 ||
+      /^(create|insertMany)$/.test(stored[0].op) ||
+      (i === 1 && /update/i.test(stored[0].op));
+    const tables = [...new Set(stored.map((s) => s.table))].join(" or ");
+    if (!isValue || !path.length)
+      return { text: isValue ? `is saved in ${tables}` : `decides what is saved in ${tables}` };
+    const value = path[0] === "$set" || path[0] === "[]" ? path.slice(1) : path;
+    const follow = value.length
+      ? stored.map((s) => ({ table: s.table, path: value, unsure: true, isStored: true }))
+      : [];
+    // Mongoose hands back what it saved.
+    const isBack = /^(create|findOneAndUpdate|findByIdAndUpdate)$/.test(stored[0].op) && value.length;
+    return { text: `is saved in ${tables}`, follow, path: isBack ? value : undefined };
+  }
+
+  function onAttribute(attribute, path, done) {
+    const tag = attribute.parent.parent.tagName;
+    const name = attribute.name.getText();
+    const context = name === "value" && contextOf(tag);
+    if (context)
+      return done(`is shared through ${label(context)}`, [{ name: context, path: ["{context}", ...path], calls: [] }], {
+        isCarried: path.length > 0,
+      });
+    if (/^[a-z]/.test(tag.getText())) return done(path[0] === "!" ? "runs from here" : "is used on screen");
+    const component = componentOf(tag);
+    return done(`is passed to ${tag.getText()}`, component ? propsOf(component, [name, ...path]) : []);
+  }
+
+  function propsOf(component, path) {
+    const [props] = component.parameters;
+    return props ? bind(props.name, path).map((next) => ({ ...next, calls: [] })) : [];
   }
 
   // The function behind `<Button />`, also when it is wrapped, as in `forwardRef(...)`.
   function componentOf(tag) {
-    let symbol = checker.getSymbolAtLocation(tag);
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    const declaration = symbol?.valueDeclaration;
-    if (!declaration || !isOurs(declaration.getSourceFile().fileName)) return null;
-    if (ts.isFunctionLike(declaration)) return declaration;
-    let made = ts.isVariableDeclaration(declaration) ? declaration.initializer : null;
+    const { fn } = known.target(tag);
+    if (fn) return fn;
+    let made = symbolOf(tag)?.valueDeclaration;
+    if (!made || !isOurs(made.getSourceFile().fileName) || !ts.isVariableDeclaration(made)) return null;
+    made = made.initializer;
     while (made && ts.isCallExpression(made)) made = made.arguments[0];
     return made && ts.isFunctionLike(made) ? made : null;
   }
 
-  // *used* is one place that depends on *name*: record it, then follow whatever it changes in turn.
-  function reach(used, name, because, distance, confidence, why) {
-    const parent = used.parent;
-    if (ts.isImportSpecifier(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent)) return;
-    if (ts.isExportSpecifier(parent) || ts.isExportAssignment(parent)) return;
-    if (ts.isBindingElement(parent) && (parent.name === used || parent.propertyName === used)) {
-      for (const local of bound(parent.name)) follow(local, because, distance, confidence);
-      return;
+  // `Theme` for `<Theme.Provider>`, or `<Theme>` when it was made with createContext.
+  function contextOf(tag) {
+    const owner = ts.isPropertyAccessExpression(tag) && tag.name.text === "Provider" ? tag.expression : tag;
+    const made = ts.isIdentifier(owner) && symbolOf(owner)?.valueDeclaration;
+    const isContext =
+      made && ts.isVariableDeclaration(made) && /createContext\b/.test(made.initializer?.getText() || "");
+    return isContext ? made.name : null;
+  }
+
+  // ---- Going into and out of functions ----
+
+  // The calls being followed after entering *fn* at *call*, or null when that would go round in circles.
+  function enter(calls, call, fn) {
+    if (calls.length >= MAX_CALLS || calls.some((c) => c.call === call || c.fn === fn)) return null;
+    return [...calls, { call, fn }];
+  }
+
+  // Our functions that *call* runs. A function handed down as a prop or argument is looked up where it was given.
+  function calledFunctions(call, calls) {
+    const found = known.target(call.expression, ts.isNewExpression(call));
+    if (found.fn) return [{ fn: found.fn, sure: found.sure }];
+    if (!found.passed) return [];
+    const callee = ts.skipOuterExpressions(call.expression);
+    const last = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+    const root = ts.isPropertyAccessExpression(callee) ? callee.expression : callee;
+    const declaration = ts.isIdentifier(root) && symbolOf(root)?.valueDeclaration;
+    const parameter = declaration && ts.findAncestor(declaration, ts.isParameter);
+    const fn = parameter?.parent;
+    if (!fn) return [];
+    const via = calls.find((c) => c.fn === fn);
+    if (via) {
+      const given = via.call.arguments?.[fn.parameters.indexOf(parameter)];
+      const inner = given && declaration === parameter && last === root ? known.target(given).fn : null;
+      return inner ? [{ fn: inner, sure: true }] : [];
     }
-    if (isAssignment(parent) && parent.left === used && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) return;
-    const sets = isSetter(used);
-    if (!sets && parent.name === used && isDeclaration(parent)) return;
-
-    const next = sets ? { text: "is set", follow: [] } : climb(used);
-    const site = siteOf(used);
-    const here = record(site, {
-      site,
-      function: enclosingName(used),
-      distance,
-      confidence,
-      reason: why || `${label(name)} ${next.text}`,
-      because,
-      test: TEST_FILE.test(site.file),
-    });
-    if (here) for (const n of next.follow) follow(n, here, distance + 1, confidence);
+    const name = functionName(fn);
+    if (!name || fn.parameters[0] !== parameter) return [];
+    const key = ts.isBindingElement(declaration) ? label(declaration.propertyName || declaration.name) : label(last);
+    const handlers = references(name)
+      .filter((used) => ts.isJsxOpeningLikeElement(used.parent))
+      .map(
+        (used) =>
+          used.parent.attributes.properties.find((p) => p.name && label(p.name) === key)?.initializer?.expression,
+      )
+      .map((given) => given && known.target(given).fn)
+      .filter(Boolean);
+    return [...new Set(handlers)].map((fn) => ({ fn, sure: handlers.length === 1 }));
   }
 
-  // The `x` in `{ x: 1 }`, `{ x }` or `<Card x={1} />` when reached as a field rather than as a variable.
-  function isSetter(n) {
-    const parent = n.parent;
-    return (ts.isPropertyAssignment(parent) || ts.isJsxAttribute(parent)) && parent.name === n;
-  }
-
-  // Adds an effect unless its line is already listed; returns the site later effects should point back to.
-  function record(site, effect) {
-    if (site.file === asked.file && site.line === asked.line) return site;
-    const key = `${site.file}:${site.line}`;
-    if (effects.has(key)) return site;
-    if (effects.size >= MAX_EFFECTS) {
-      complete = false;
-      return null;
+  // *path* of what *fn* gives back changed. Returns {follow, text}, or {path} to go on from the function itself.
+  function leave(fn, path, calls, isStart = false) {
+    const name = functionName(fn);
+    const last = calls.at(-1);
+    if (last?.fn === fn) {
+      const before = calls.slice(0, -1);
+      return {
+        text: `is returned by ${name ? label(name) : "this function"}`,
+        follow: [{ call: last.call, path, calls: before, ...(isSent(last.call) && { isArrived: true }) }],
+      };
     }
-    effects.set(key, effect);
-    return site;
-  }
-
-  // Walk outwards from an expression to the first thing its value or behaviour changes.
-  function climb(from) {
-    let n = from;
-    let key = null; // The field holding the value, while it is still inside a plain object.
-    let index = null; // Its place in a list, while it is still inside a plain list.
-    while (n.parent) {
-      const parent = n.parent;
-      if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
-        if (ts.isIdentifier(parent.name)) key ??= parent.name;
-      } else if (ts.isArrayLiteralExpression(parent)) {
-        index = parent.elements.indexOf(n);
-        key = null;
-      } else if (!isTransparent(parent)) {
-        key = null;
-        if (!isPromiseAll(parent)) index = null;
-      }
-      const state = ts.isCallExpression(parent) && parent.expression !== n && reactState(parent.expression);
-      if (state) return { text: `is stored in ${label(state)}`, follow: [state] };
-      if (ts.isVariableDeclaration(parent) && parent.initializer === n) {
-        const part = index !== null && ts.isArrayBindingPattern(parent.name) ? parent.name.elements[index] : null;
-        const names = part && ts.isBindingElement(part) ? bound(part.name) : key ? [key] : bound(parent.name);
-        return { text: `is used to work out ${names.map(label).join(", ")}`, follow: names };
-      }
-      if (isAssignment(parent) && parent.right === n) {
-        const target = nameOf(parent.left);
-        return { text: `is stored in ${parent.left.getText()}`, follow: target ? [target] : [] };
-      }
-      if (ts.isJsxAttribute(parent)) {
-        const tag = parent.parent.parent.tagName;
-        if (/^[a-z]/.test(tag.getText())) return { text: "is used on screen", follow: [] };
-        return { text: `is passed to ${tag.getText()}`, follow: [parent.name] };
-      }
-      const child = ts.isJsxExpression(parent) && !ts.isJsxAttribute(parent.parent);
-      if (child || ts.isJsxSpreadAttribute(parent)) return { text: "is used on screen", follow: [] };
-      if (ts.isJsxOpeningLikeElement(parent) && parent.tagName === n) return { text: "is shown here", follow: [] };
-      if (ts.isJsxClosingElement(parent)) return { text: "is shown here", follow: [] };
-      if (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent)) {
-        return { text: `is part of the type ${label(parent.name)}`, follow: [parent.name] };
-      }
-      if (ts.isTypeNode(parent) && !ts.isExpressionWithTypeArguments(parent)) {
-        const holder = ts.findAncestor(parent, (a) => ts.isInterfaceDeclaration(a) || ts.isTypeAliasDeclaration(a));
-        if (holder) return { text: `is part of the type ${label(holder.name)}`, follow: [holder.name] };
-        return { text: "is used as a type", follow: [] };
-      }
-      const returned = ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === n);
-      if (returned || (ts.isStatement(parent) && !ts.isBlock(parent)) || ts.isStatement(n)) {
-        const inside = ts.findAncestor(returned && ts.isArrowFunction(parent) ? parent : n.parent, ts.isFunctionLike);
-        if (!inside) return { text: "is used here", follow: [] };
-        const name = functionName(inside);
-        const verb = returned ? "is returned by" : "is used inside";
-        if (name) return { text: `${verb} ${label(name)}`, follow: [(returned && key) || name] };
-        key = index = null;
-        n = inside; // An unnamed callback: carry on from wherever it is passed.
-        continue;
-      }
-      n = parent;
+    const value = path[0] === "!" ? path : ["()", ...path];
+    if (name) {
+      // What a component shows is not used by the code around it, unless its own code changed.
+      if (/^[A-Z]/.test(label(name)) && !/^(GET|POST|PUT|PATCH|DELETE)$/.test(label(name)) && !isStart)
+        return { text: "is used on screen", follow: [] };
+      return { text: `is returned by ${label(name)}`, follow: [{ name, path: value, calls: [] }] };
     }
-    return { text: "is used here", follow: [] };
+    if (ts.isClassLike(fn.parent) && fn.name)
+      return { text: `is returned by ${label(fn.name)}`, follow: [{ member: fn.name, path: value, calls: [] }] };
+    if (ts.isFunctionDeclaration(fn) || ts.isClassLike(fn.parent)) return { text: "is returned", follow: [] };
+    return { path: value };
   }
 
-  // Wrappers that leave an object or list as it is, plus the places a value can end up.
-  function isTransparent(n) {
-    return (
-      ts.isObjectLiteralExpression(n) ||
-      ts.isParenthesizedExpression(n) ||
-      ts.isAsExpression(n) ||
-      ts.isSatisfiesExpression(n) ||
-      ts.isAwaitExpression(n) ||
-      ts.isVariableDeclaration(n) ||
-      ts.isReturnStatement(n) ||
-      ts.isArrowFunction(n)
-    );
+  function isSent(call) {
+    return known.links(call) || known.refIn(call.arguments) || known.target(call.expression).convex;
   }
 
-  function isPromiseAll(n) {
-    return ts.isCallExpression(n) && n.expression.getText() === "Promise.all";
+  function comesFromServer(name) {
+    const declaration = name && ts.findAncestor(name, ts.isVariableDeclaration);
+    let value = declaration?.initializer;
+    while (value && isWrapper(value)) value = value.expression;
+    return Boolean(value && ts.isCallExpression(value) && isSent(value));
+  }
+
+  function result(fn, path, calls) {
+    const out = leave(fn, path, calls);
+    return out.follow || climb(fn, out.path, calls).follow;
+  }
+
+  // Code that gives no value changed, such as a check or a write: whoever runs it is affected.
+  function behaviour(n) {
+    const fn = ts.findAncestor(n.parent, ts.isFunctionLike);
+    if (!fn) return [];
+    const out = leave(fn, ["!"], [], true);
+    return out.follow || climb(fn, ["!"], [], true).follow;
+  }
+
+  // Whether *fn* only sorts things into kinds, such as "over" or "warning". Then what it checks is what it gives back.
+  function onlyNames(fn) {
+    const given = [];
+    (function look(n) {
+      if (ts.isReturnStatement(n)) given.push(n.expression);
+      else if (!ts.isFunctionLike(n)) ts.forEachChild(n, look);
+    })(fn.body);
+    const isName = (n) =>
+      n && (ts.isLiteralExpression(n) || n.kind === Kind.TrueKeyword || n.kind === Kind.FalseKeyword);
+    return given.length > 1 && given.every(isName);
+  }
+
+  // Text, a number or a yes or no, rather than something with parts. Choosing between two objects is where a change
+  // stops being followed: every part of either would count as changed.
+  function isPlain(n) {
+    const type = checker.getNonNullableType(checker.getTypeAtLocation(n));
+    const plain =
+      ts.TypeFlags.StringLike |
+      ts.TypeFlags.NumberLike |
+      ts.TypeFlags.BooleanLike |
+      ts.TypeFlags.BigIntLike |
+      ts.TypeFlags.VoidLike |
+      ts.TypeFlags.Null |
+      ts.TypeFlags.Never;
+    return (type.isUnion() ? type.types : [type]).every((t) => t.flags & plain);
+  }
+
+  function isList(n) {
+    const type = checker.getNonNullableType(checker.getTypeAtLocation(n));
+    if (type.flags & ts.TypeFlags.Any) return !/router|history|navigat/i.test(n.getText()); // `router.push("/home")`
+    return checker.isArrayType(type) || /^(Array|Map|Set)$/.test(typeName(n));
+  }
+
+  function typeName(n) {
+    return checker.getNonNullableType(checker.getTypeAtLocation(n)).symbol?.name || "";
+  }
+
+  function chooses(n) {
+    return ts.findAncestor(n.parent, (a) => !isWrapper(a))?.kind === Kind.JsxExpression
+      ? "decides what is shown"
+      : "decides which value is used";
+  }
+
+  // The calls in a route handler that read the body of the request: `request.json()`.
+  function bodyOf(link) {
+    const fn = known.exported(link.handler.file, link.handler.name);
+    const request = fn?.parameters[0]?.name;
+    const found = [];
+    if (!request || !ts.isIdentifier(request)) return found;
+    (function look(n) {
+      if (ts.isCallExpression(n) && n.expression.getText() === `${label(request)}.json`) found.push(n);
+      ts.forEachChild(n, look);
+    })(fn);
+    return found;
+  }
+
+  function calledText(call) {
+    const name = ts.skipOuterExpressions(call.expression);
+    return ts.isIdentifier(name) ? label(name) : ts.isPropertyAccessExpression(name) ? label(name.name) : "";
   }
 
   // `items` for the `setItems` in `const [items, setItems] = useState(...)`.
@@ -326,7 +995,36 @@ export function openRipple(ts, code, facts) {
       : null;
   }
 
-  // ---- Convex schema fields ----
+  // ---- Stored data ----
+
+  // The calls that read *table*, each with the path from its result to one record.
+  function tableReads(table) {
+    if (!reads) {
+      reads = new Map();
+      for (const source of code.ourSources()) {
+        (function look(n) {
+          const name = ts.isCallExpression(n) && calledText(n);
+          const isRead = name && (READS_LIST.test(name) || READS_ONE.test(name));
+          for (const { table } of (isRead && known.stored(n, name)) || []) {
+            const path = READS_LIST.test(name) ? ["[]"] : [];
+            reads.set(table, [...(reads.get(table) || []), { call: n, path }]);
+          }
+          ts.forEachChild(n, look);
+        })(source);
+      }
+    }
+    return reads.get(table) || [];
+  }
+
+  // "Item" for a field directly inside `new Schema({ ... })`, when the file registers that schema as Item.
+  function modelOfField(field) {
+    const made = field.parent.parent;
+    if (!ts.isNewExpression(made) || !/(^|\.)Schema$/.test(made.expression.getText())) return null;
+    const variable = ts.findAncestor(made, ts.isVariableDeclaration);
+    const name = variable && variable.name.getText();
+    const registered = new RegExp(`\\bmodel\\b[^;]*?\\(\\s*["'](\\w+)["']\\s*,\\s*${name}\\b`);
+    return registered.exec(field.getSourceFile().text)?.[1] || null;
+  }
 
   // "goals" for a field directly inside `goals: defineTable({ ... })`.
   function tableOfField(name) {

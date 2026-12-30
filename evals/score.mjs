@@ -49,8 +49,7 @@ const cases = JSON.parse(readFileSync(here + "by_hand.json", "utf8"));
 byHand("traces", (file, line) => engine.trace(file, line).steps, "start", "steps");
 const ripple = (file, line) => engine.ripple(file, line).effects;
 byHand("ripples", ripple, "line", "affects", (c) => !c.fresh);
-// Written before Ripple was rewritten and not looked at while it was, so they show how it does on lines it was not
-// tuned for.
+// Written before Ripple was rewritten. While it was, only their totals were looked at, never which places it got wrong.
 byHand("fresh ripples", ripple, "line", "affects", (c) => c.fresh);
 
 function answers(kind) {

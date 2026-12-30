@@ -18,7 +18,7 @@ Read this exact version of the code, because line numbers move:
 5. `convex/budgets.ts:201` reads `budgetCategories`, to check it belongs to them
 6. `convex/budgets.ts:208` deletes from `budgetCategories`
 
-## Example ripple (not scored)
+## Example ripple
 
 **Repo:** raqam-ai
 **Line:** `hooks/useBudgets.ts:97`, `spent: bc.spent`
@@ -38,7 +38,8 @@ Indirectly, code that uses those results:
 
 ## The scored answers
 
-They are in [by_hand.json](by_hand.json): 10 traces and 10 ripples, five of each from both repos.
+They are in [by_hand.json](by_hand.json): 10 traces and 17 ripples. Seven of the ripples are marked `fresh`: they were
+written later, before Ripple was changed to track which field changed, to score it on lines it was not tuned for.
 
 - **Who wrote them:** an AI assistant (Claude), by reading the code and searching its text, at the repo owner's
   request. It had helped build Throughline and had seen the actions list of raqam-ai before, so they are not an
@@ -47,3 +48,18 @@ They are in [by_hand.json](by_hand.json): 10 traces and 10 ripples, five of each
 - **Ripple lines** were drawn at random (seed 20261230) from server and shared code. The first five in each repo that
   are not a plain schema line such as `type: String` were used.
 - `may` lists steps that are true but not needed, such as the function in between or an undo after an error.
+- **Fresh ripples** were chosen by hand, not at random, as lines whose effects cross the network or several files.
+  Their totals were looked at while Ripple was being changed, but not the places it missed or added.
+
+## Ripple before and after
+
+| | Old: whole names | New: the part that changed |
+| --- | --- | --- |
+| First 10 ripples, places found | 48 of 72 | 68 of 72 |
+| First 10 ripples, extra places | 229 of 289 | 263 of 337 |
+| Fresh 7 ripples, places found | 68 of 113 | 111 of 113 |
+| Fresh 7 ripples, extra places | 85 of 194 | 99 of 315 |
+
+Extra places are not all wrong. Reading the 99 fresh ones after this score, about 11 were clearly false (the keys of a
+cache when only its values had changed, fixed since). Most of the others are true but were left out by hand, such as the
+pages that read `isAuthenticated` when the sign-in token changes.
