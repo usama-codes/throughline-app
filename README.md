@@ -74,8 +74,8 @@ Answer keys were written from the source first, then compared with what the tool
 | Code to its database table | raqam-ai (Convex), lost-and-found-app (Mongoose) | 258 of 258, none invented |
 | Code to its database table, Prisma | taxonomy, umami | 227 of 227, none invented |
 | Code to its database table, Drizzle | saas-starter, next-saas-stripe-starter, Vercel's chatbot, morphic | 166 of 166, none invented |
-| Drizzle: Trace, steps found | 10 requests in three of these | 53 of 53, and 10 extra |
-| Drizzle: Ripple, places found | 9 lines in the same three | 47 of 49, and 167 extra |
+| Drizzle: Trace, steps found | 10 requests in three of these | 53 of 53, and 9 extra |
+| Drizzle: Ripple, places found | 9 lines in the same three | 47 of 49, and 180 extra |
 | SWR: data a screen loads, or loads again | 186 places in saas-starter, Vercel's chatbot and Dub | 175 of 186, none invented |
 | SWR: Trace, steps found | 6 requests in the first two | 28 of 28, none extra |
 | SWR: Ripple, places found | 8 lines in all three | 76 of 76, and 53 extra |
@@ -91,7 +91,10 @@ Answer keys were written from the source first, then compared with what the tool
 | Server actions: where the browser runs one | 63 places in a Trello clone, saas-starter and Dub | 63 of 63, none invented |
 | Server actions: Trace, steps found | 11 requests in the Trello clone and Dub | 52 of 52, none extra |
 | Server actions: Ripple, places found | 7 lines in all three | 30 of 31, and 36 extra |
-| Monorepo: Trace, steps found | 8 requests in two repos | 25 of 28, none extra |
+| Functions passed in: each one that a prop or argument can be | 127 pairs in raqam-ai, threads-clone, menufic and airbnb-clone | 117 of 127, none invented |
+| Functions passed in: Trace, steps found | 9 requests in three of these | 81 of 81, and 47 extra |
+| Functions passed in: Ripple, places found | 5 lines in all four | 31 of 32, and 259 extra |
+| Monorepo: Trace, steps found | 8 requests in two repos | 28 of 28, none extra |
 | Monorepo: Ripple, places found | 6 lines in the same two repos | 39 of 39, and 19 extra |
 | Monorepo: calls to functions shared between packages | 26 functions in Dub | 90 of 90 |
 | Trace: steps found | 10 requests in two repos | 54 of 55, and 2 extra |
@@ -115,6 +118,8 @@ Chirp until axios was added, then 11 of 11 requests in breadit on the first run.
 database reads that the key left out ([details](docs/decisions/0009-react-query-hooks-by-type-and-key.md)).
 The tRPC and `ky` rows are from after fixes too. On ten new tRPC repos, the first run joined 474 of 480 calls to their
 procedure, counted against a text search and not a hand-written key ([details](docs/decisions/0010-trpc-by-type.md)).
+The passed-in functions were scored after fixes as well. On eight new repos, 5 of 58 answers read by hand were wrong at
+first, all with one cause, and none of 36 after it was fixed ([details](docs/decisions/0011-passed-in-functions-by-use.md)).
 Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
@@ -135,7 +140,8 @@ npm test
 - For server actions, what is typed into a form field is not followed to the `formData.get("title")` that reads it.
 - In a monorepo, a package is followed to its source, but not to files that are only made by a build.
 - Large repos are slow: Dub (2,320 files) takes about a minute and a half to open by name, and 1 GB of memory.
-- A function handed to a component as a prop is not followed from inside that component. Trace says so.
+- A function handed to a component as a prop is followed, unless it is added with `cloneElement` or comes from a library's
+  callback. When more than eight places give one, Trace says so and does not list them.
 - Ripple lists more than a person would: many of the extra places are true but minor.
 - Questions about a whole repo read at most six files, so an answer spread over many can be incomplete.
 
