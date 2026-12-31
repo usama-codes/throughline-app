@@ -1,0 +1,51 @@
+# Written by hand before React Hook Form was followed, from the source.
+# Each row: the line that writes a field's name (`register("title")`, `<FormField name="title">`, the `id="title"` a
+# component registers, or a call that sets it by name), then each line that takes that field from the form: `data.title`,
+# all of `data` handed on, `watch("title")`, `getValues("title")` or `errors.title`. A message shown by a shared
+# `<FormMessage />` is left out, since every field has one.
+components/modals/AuthModal.tsx:121 components/modals/AuthModal.tsx:63
+components/modals/AuthModal.tsx:121 components/inputs/Input.tsx:33
+components/modals/AuthModal.tsx:121 components/inputs/Input.tsx:45
+components/modals/AuthModal.tsx:121 components/inputs/Input.tsx:56
+components/modals/AuthModal.tsx:132 components/modals/AuthModal.tsx:63
+components/modals/AuthModal.tsx:132 components/inputs/Input.tsx:33
+components/modals/AuthModal.tsx:132 components/inputs/Input.tsx:45
+components/modals/AuthModal.tsx:132 components/inputs/Input.tsx:56
+components/modals/AuthModal.tsx:142 components/modals/AuthModal.tsx:63
+components/modals/AuthModal.tsx:142 components/inputs/Input.tsx:33
+components/modals/AuthModal.tsx:142 components/inputs/Input.tsx:45
+components/modals/AuthModal.tsx:142 components/inputs/Input.tsx:56
+components/modals/RentModal.tsx:146 components/inputs/Counter.tsx:22
+components/modals/RentModal.tsx:146 components/modals/RentModal.tsx:101
+components/modals/RentModal.tsx:154 components/inputs/Counter.tsx:22
+components/modals/RentModal.tsx:154 components/modals/RentModal.tsx:101
+components/modals/RentModal.tsx:162 components/inputs/Counter.tsx:22
+components/modals/RentModal.tsx:162 components/modals/RentModal.tsx:101
+components/modals/RentModal.tsx:189 components/modals/RentModal.tsx:101
+components/modals/RentModal.tsx:189 components/modals/RentModal.tsx:102
+components/modals/RentModal.tsx:189 components/inputs/Input.tsx:33
+components/modals/RentModal.tsx:189 components/inputs/Input.tsx:45
+components/modals/RentModal.tsx:189 components/inputs/Input.tsx:56
+components/modals/RentModal.tsx:200 components/modals/RentModal.tsx:101
+components/modals/RentModal.tsx:200 components/inputs/Input.tsx:33
+components/modals/RentModal.tsx:200 components/inputs/Input.tsx:45
+components/modals/RentModal.tsx:200 components/inputs/Input.tsx:56
+components/modals/RentModal.tsx:220 components/modals/RentModal.tsx:101
+components/modals/RentModal.tsx:220 components/inputs/Input.tsx:33
+components/modals/RentModal.tsx:220 components/inputs/Input.tsx:45
+components/modals/RentModal.tsx:220 components/inputs/Input.tsx:56
+components/modals/SearchModal.tsx:141 components/inputs/Counter.tsx:22
+components/modals/SearchModal.tsx:141 components/modals/SearchModal.tsx:79
+components/modals/SearchModal.tsx:149 components/inputs/Counter.tsx:22
+components/modals/SearchModal.tsx:149 components/modals/SearchModal.tsx:79
+components/modals/SearchModal.tsx:157 components/inputs/Counter.tsx:22
+components/modals/SearchModal.tsx:157 components/modals/SearchModal.tsx:79
+components/inputs/CategoryButton.tsx:35 components/inputs/CategoryButton.tsx:19
+components/inputs/CategoryButton.tsx:35 components/modals/RentModal.tsx:101
+components/inputs/CountrySelect.tsx:32 components/modals/RentModal.tsx:68
+components/inputs/CountrySelect.tsx:32 components/modals/RentModal.tsx:101
+components/inputs/CountrySelect.tsx:32 components/modals/SearchModal.tsx:48
+components/ImageUpload.tsx:31 components/modals/RentModal.tsx:176
+components/ImageUpload.tsx:31 components/modals/RentModal.tsx:101
+components/Calender.tsx:20 components/modals/SearchModal.tsx:49
+components/Calender.tsx:20 components/modals/SearchModal.tsx:79

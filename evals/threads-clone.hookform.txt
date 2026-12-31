@@ -1,0 +1,10 @@
+# Written by hand before React Hook Form was followed, from the source.
+# Each row: the line that writes a field's name (`register("title")`, `<FormField name="title">`, the `id="title"` a
+# component registers, or a call that sets it by name), then each line that takes that field from the form: `data.title`,
+# all of `data` handed on, `watch("title")`, `getValues("title")` or `errors.title`. A message shown by a shared
+# `<FormMessage />` is left out, since every field has one.
+src/components/auth/account-setup-form.tsx:178 src/components/auth/account-setup-form.tsx:111
+src/components/forms/login-form.tsx:73 src/components/forms/login-form.tsx:45
+src/components/forms/login-form.tsx:73 src/components/forms/login-form.tsx:75
+src/components/forms/login-form.tsx:95 src/components/forms/login-form.tsx:46
+src/components/forms/login-form.tsx:95 src/components/forms/login-form.tsx:97

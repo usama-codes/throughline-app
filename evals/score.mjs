@@ -3,7 +3,8 @@
 //   node evals/score.mjs <folder of the repo> [--quiet]
 //
 // The folder's name picks the answer keys: <name>.links.txt, <name>.db.txt, <name>.actions.txt, <name>.swr.txt,
-// <name>.query.txt, <name>.trpc.txt, <name>.passed.txt, <name>.fields.txt, <name>.uses.txt
+// <name>.query.txt, <name>.trpc.txt, <name>.passed.txt, <name>.fields.txt, <name>.hookform.txt,
+// <name>.uses.txt
 // and the cases for <name> in by_hand.json.
 // A place counts as found when the tool names the same file within 2 lines. "Extra" places are ones the hand-written
 // answer does not have: some are true but were left out by hand, so they are printed to be read, not called wrong.
@@ -69,6 +70,11 @@ if (answers("fields").length)
     "fields",
     (engine.fields?.() || []).map((x) => `${at(x.site)} ${at(x.read)}`),
   );
+if (answers("hookform").length)
+  compare(
+    "hookform",
+    (engine.hookFields?.() || []).map((x) => `${at(x.site)} ${at(x.read)}`),
+  );
 const broken = answers("links")
   .filter((row) => row.endsWith(" GAP"))
   .map((row) => row.slice(0, -4));
@@ -82,7 +88,7 @@ const trace = (file, line) => engine.trace(file, line).steps;
 const ripple = (file, line) => engine.ripple(file, line).effects;
 byHand("traces", trace, "start", "steps", (c) => !c.about);
 byHand("ripples", ripple, "line", "affects", (c) => !c.fresh && !c.about);
-for (const about of ["swr", "query", "ky", "trpc", "passed", "form"]) {
+for (const about of ["swr", "query", "ky", "trpc", "passed", "form", "hookform"]) {
   byHand(`${about} traces`, trace, "start", "steps", (c) => c.about === about);
   byHand(`${about} ripples`, ripple, "line", "affects", (c) => c.about === about);
 }
