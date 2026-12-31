@@ -79,6 +79,12 @@ export function openEngine(ts, files, libs, packages = {}) {
         projects.map((project) => project.trace.serverCalls()),
         (x) => [x.action.file, x.action.name],
       ),
+    // Every call to something a component or hook was given, with each function that can be there.
+    passed: () =>
+      unique(
+        projects.map((project) => project.trace.passedIn()),
+        (x) => [x.runs],
+      ),
     // Every `mutate()` of SWR, with each route it asks again.
     reloads: () =>
       unique(

@@ -4,8 +4,11 @@
 
 import { basename, dirname, full } from "./paths.mjs";
 import { openServerActions } from "./server-actions.mjs";
+import { openUses } from "./uses.mjs";
 
 const MAX_STEPS = 200;
+const MAX_GIVERS = 8; // more places than this that give a component its function are not listed one by one
+const ENOUGH = 60; // and looking for them stops here
 const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[jt]sx?$/;
 const PAGE = /^(?:.*?\/)??(?:src\/)?app\/((?:.*\/)?)(page|layout)\.[jt]sx?$/;
 const ROUTE = /(^|\/)app\/(.*\/)?route\.[jt]sx?$/;
@@ -58,11 +61,16 @@ export function openTrace(ts, sys, code, facts) {
 
   const running = new Set(); // functions being followed right now, to stop loops
   const known = new Map(); // function -> its steps, when they do not depend on what was passed in
+  const needsAll = new Set(); // functions that run what they are given, so they are followed again for each use
+  const giversOf = new Map(); // code that runs a parameter -> what can be given for it
+  const { usesOf, attributesOf } = openUses(ts, code, { target, ourFiles });
   let loops = 0;
-  let passed = new Map(); // parameter -> the function given for it, or the code that gives it
+  let passed = new Map(); // parameter -> the function given for it, or the code that gives it; null: nothing is given
   let asked = new Set(); // parameters whose function was needed to follow the current function
+  let below = new Set(); // parameters nobody on the way here filled in, so every place that gives them was looked up
   // What `target` learned on the way to its answer.
   let sure = true;
+  let isHarmless = false; // it is known and none of our code: nothing, or a library's, such as the setter of `useState`
   let action = null; // the server action it is
   let captured = new Map(); // parameter -> what was given for it, where one of our functions made the function
   let skips = 0; // how many of its first parameters are already filled in, as after `save.bind(null, id)`
@@ -73,6 +81,7 @@ export function openTrace(ts, sys, code, facts) {
     actions,
     serverCalls,
     reloads,
+    passedIn,
     pages: () => [...pagesShowing()].map(([source, pages]) => [siteOf(source).file, pages]),
     // What ripple.mjs needs to know about calls, so that both follow the same connections.
     known: {
@@ -84,6 +93,7 @@ export function openTrace(ts, sys, code, facts) {
       actionHook,
       loadedBy,
       mutationOf,
+      givers: (call) => givers(call.expression).found,
       refIn,
       exported,
       stored: storedAt,
@@ -123,10 +133,24 @@ export function openTrace(ts, sys, code, facts) {
   function begun(begin) {
     if (!ts.isJsxAttribute(begin)) return follow(begin);
     const steps = targets(begin.initializer.expression).flatMap((t) => {
+      if (t.passed) return fromGivers(begin);
       if (t.action) return [serverStep(t.action, begin, t.when)];
       return t.fn ? [into(t.fn, `${nameOf(t.fn)} runs`, begin, t.when, t.captured, t.sure)] : [];
     });
     return { steps, leftOut: 0 };
+  }
+
+  // `onClick={onDelete}` where `onDelete` is itself given to the component.
+  function fromGivers(attribute) {
+    const { found } = givers(attribute.initializer.expression);
+    if (found.length > MAX_GIVERS) return [];
+    return found.flatMap(({ target: t, given, when }) =>
+      withOnly(given, () => {
+        if (t.convex) return [convexStep(t.convex, siteOf(attribute), when)];
+        if (t.action) return [serverStep(t.action, attribute, when)];
+        return t.fn ? [into(t.fn, `${nameOf(t.fn)} runs`, attribute, when, t.captured, t.sure)] : [];
+      }),
+    );
   }
 
   // Whether what an attribute runs depends on more than one function's own code.
@@ -137,24 +161,37 @@ export function openTrace(ts, sys, code, facts) {
   }
 
   // The steps inside one function. Calls that never reach the network or the database are only counted.
-  function follow(fn, given = new Map()) {
+  // *all* is everything this use of the function gives it, needed only when the function runs some of it.
+  function follow(fn, given = new Map(), all = null) {
+    if (all && needsAll.has(fn)) return followWith(fn, new Map([...all, ...given]));
+    const result = followWith(fn, given);
+    if (!all || !fn.parameters.some((parameter) => result.below.has(parameter))) return result;
+    needsAll.add(fn);
+    return followWith(fn, new Map([...all, ...given]));
+  }
+
+  function followWith(fn, given) {
     const before = known.get(fn);
     // What a function does can depend on the functions it is given, so then the answer is not shared between calls.
-    if (before && !(given.size && before.usesGiven)) return before;
+    if (before && !(given.size && before.usesGiven) && ![...before.below].some((parameter) => passed.has(parameter))) {
+      below = new Set([...below, ...before.below]);
+      return before;
+    }
     if (running.has(fn) || !fn.body) {
       loops += running.has(fn) ? 1 : 0;
-      return { steps: [], leftOut: 0 };
+      return { steps: [], leftOut: 0, below: new Set() };
     }
-    const [loopsBefore, outer, askedBefore] = [loops, passed, asked];
+    const [loopsBefore, outer, askedBefore, belowBefore] = [loops, passed, asked, below];
     passed = new Map([...passed, ...given]);
     asked = new Set();
+    below = new Set();
     running.add(fn);
     const found = [];
     let leftOut = 0;
     walk(fn.body, [], (s) => {
       // `handleSubmit(save)(event)` is two calls, but `save` runs once.
-      const isSame = (t) => t.title === s.title && place(t.site) === place(s.site) && t.to?.line === s.to?.line;
-      if (/^(call|gap)$/.test(s.kind) && found.some(isSame)) return;
+      const about = (t) => [t.title, place(t.site), t.to && place(t.to), ...t.when].join("\n");
+      if (/^(call|gap)$/.test(s.kind) && found.some((t) => about(t) === about(s))) return;
       if (s.kind !== "call" || s.children.some((c) => !c.weak)) found.push(s);
       else leftOut += 1;
     });
@@ -164,7 +201,8 @@ export function openTrace(ts, sys, code, facts) {
     const outside = [...asked].filter((parameter) => !isOwn(parameter) && !given.has(parameter));
     const usesGiven = asked.size > outside.length;
     asked = new Set([...askedBefore, ...outside]);
-    const result = { steps: found, leftOut, usesGiven };
+    const result = { steps: found, leftOut, usesGiven, below };
+    below = new Set([...belowBefore, ...below]);
     if (!outside.length && !(given.size && usesGiven) && loops === loopsBefore) known.set(fn, result);
     return result;
   }
@@ -214,23 +252,18 @@ export function openTrace(ts, sys, code, facts) {
       walk(n.attributes, when, add);
       if (!/^[a-z]/.test(n.tagName.getText())) {
         const shown = target(n.tagName);
-        if (shown.fn) add(into(shown.fn, `${n.tagName.getText()} is shown`, n, when));
+        const all = shown.fn && attributesOf(n, shown.fn);
+        if (shown.fn) add(into(shown.fn, `${n.tagName.getText()} is shown`, n, when, undefined, true, all));
       }
       return;
     }
     ts.forEachChild(n, (child) => walk(child, when, add));
   }
 
-  function call(n, when, add) {
-    walk(
-      ts.isPropertyAccessExpression(n.expression)
-        ? n.expression.expression
-        : ts.isIdentifier(n.expression)
-          ? null
-          : n.expression,
-      when,
-      add,
-    );
+  // *chosen*: what runs here, when the call runs a parameter and the places that give it were looked up.
+  function call(n, when, add, chosen = null) {
+    const inside = ts.isPropertyAccessExpression(n.expression) ? n.expression.expression : n.expression;
+    if (!chosen && (inside !== n.expression || !ts.isIdentifier(inside))) walk(inside, when, add);
     const args = [...(n.arguments || [])];
     const name = calledName(n);
     const text = name ? label(name) : "";
@@ -245,8 +278,10 @@ export function openTrace(ts, sys, code, facts) {
     }
     const known = { sent: links.get(n), stored: storedAt(n, text), ref: refIn(args) };
     const isFact = known.sent || known.stored || known.ref;
-    const either = isFact || ts.isNewExpression(n) ? [] : targets(n.expression);
+    const either = chosen ? [chosen] : isFact || ts.isNewExpression(n) ? [] : targets(n.expression);
     const callee = isFact ? {} : either[0] || target(n.expression, true);
+    const all = callee.by && !callee.isGiven ? givers(n.expression, callee.by) : null;
+    if (all?.found.length && all.found.length <= MAX_GIVERS) return runGiven(n, callee, all, when, add);
     const isRequest = either.some((t) => t.action) && serverActions.isInBrowser(n.getSourceFile());
     const asked = loadedBy(n, callee);
     if (asked) return loadAgain(n, asked, name || n, when, add);
@@ -255,7 +290,7 @@ export function openTrace(ts, sys, code, facts) {
 
     // A function written in the call, or named in it, runs here unless one of our own functions decides when.
     for (const arg of args) {
-      walk(arg, when, add);
+      if (!chosen) walk(arg, when, add);
       if (callee.fn || isRequest || KEEPS_FUNCTION.test(text) || known.sent) continue;
       const named = ts.isIdentifier(arg) ? target(arg) : {};
       const given = ts.isFunctionLike(arg) ? arg : named.fn;
@@ -341,15 +376,33 @@ export function openTrace(ts, sys, code, facts) {
         )
           given.set(parameter, args[i]);
       });
-      return add(into(callee.fn, `${text || nameOf(callee.fn)} runs`, name || n, when, given, callee.sure));
+      const isSpread = args.some(ts.isSpreadElement);
+      const everything = isSpread
+        ? null
+        : new Map(callee.fn.parameters.map((parameter, i) => [parameter, args[i] || null]));
+      return add(into(callee.fn, `${text || nameOf(callee.fn)} runs`, name || n, when, given, callee.sure, everything));
     }
     if (gap) return add(step("gap", "Not followed: " + gap.reason, at, { when }));
     if (/^run(Query|Mutation|Action)$/.test(text)) {
       return add(step("gap", "Runs a Convex function whose name cannot be read from the code", at, { when }));
     }
-    if (callee.passed) {
+    const isNothing = callee.isGiven ? callee.isHarmless : all?.isNothing;
+    if (all?.found.length) {
+      const title = `${callee.passed} is passed in from more than ${MAX_GIVERS} places, so what runs depends on the place`;
+      add(step("gap", title, at, { when, weak: true }));
+    } else if (callee.passed && !isNothing) {
       add(step("gap", `${callee.passed} is passed in, so what it runs is not known here`, at, { when, weak: true }));
     }
+  }
+
+  // A call to something the component or hook was given: one step for each function that can be there.
+  function runGiven(n, callee, { found, unread }, when, add) {
+    for (const arg of n.arguments || []) walk(arg, when, add);
+    const at = siteOf(calledName(n) || n);
+    for (const giver of found)
+      withOnly(giver.given, () => call(n, [...when, ...giver.when], add, { ...giver.target, when: [] }));
+    const title = `${callee.passed} is passed in, so what it runs is not known here`;
+    for (const where of unread) add(step("gap", title, at, { when: [...when, where], weak: true }));
   }
 
   // `useSWR(key, fetcher)` runs the fetcher with the key.
@@ -661,12 +714,13 @@ export function openTrace(ts, sys, code, facts) {
     return [...new Map(found.map((x) => [JSON.stringify([x.site, x.handler]), x])).values()];
   }
 
-  function into(fn, title, at, when, given, isSure = true) {
-    return step("call", title, siteOf(at), { ...inside(fn, given), when, confidence: isSure ? "proven" : "likely" });
+  function into(fn, title, at, when, given, isSure = true, all = null) {
+    const confidence = isSure ? "proven" : "likely";
+    return step("call", title, siteOf(at), { ...inside(fn, given, all), when, confidence });
   }
 
-  function inside(fn, given) {
-    return fn ? { to: siteOf(fn), children: follow(fn, given).steps } : {};
+  function inside(fn, given, all) {
+    return fn ? { to: siteOf(fn), children: follow(fn, given, all).steps } : {};
   }
 
   // A call from the browser to a function marked "use server".
@@ -771,11 +825,11 @@ export function openTrace(ts, sys, code, facts) {
 
   // The answer of *ask*, with what was learned on the way to it.
   function asking(ask) {
-    const outer = [sure, action, captured, skips];
-    [sure, action, captured, skips] = [true, null, new Map(), 0];
+    const outer = [sure, action, captured, skips, isHarmless];
+    [sure, action, captured, skips, isHarmless] = [true, null, new Map(), 0, false];
     const found = ask();
-    const learned = { sure, action, captured, skips };
-    [sure, action, captured, skips] = outer;
+    const learned = { sure, action, captured, skips, isHarmless };
+    [sure, action, captured, skips, isHarmless] = outer;
     return [learned, found];
   }
 
@@ -799,6 +853,92 @@ export function openTrace(ts, sys, code, facts) {
     return found;
   }
 
+  // Only what *given* says is filled in, for code that is read away from the place it runs.
+  function withOnly(given, ask) {
+    const outer = passed;
+    passed = given;
+    const found = ask();
+    passed = outer;
+    return found;
+  }
+
+  // ---- Functions given to a component or hook ----
+
+  // What *n* can be when it is given to the component or hook around it. Every place that uses that one is looked up,
+  // and where such a place only hands on what it was given itself, the places that use it in turn.
+  // {found}: one for each different function. {unread}: the places that give something that cannot be read.
+  // {isNothing}: every place was read, and none gives code of ours.
+  function givers(n, parameter = null) {
+    const outer = [asked, choices];
+    choices = null;
+    const own = giversOf.get(n)?.by || withOnly(new Map(), () => target(n)).by;
+    const by = parameter || own;
+    if (by) below.add(by);
+    if (by === own && giversOf.has(n)) {
+      [asked, choices] = outer;
+      return giversOf.get(n);
+    }
+    const found = new Map();
+    const unread = new Set();
+    let isUsed = false;
+    const look = (parameter, filled, trail, near = null) => {
+      for (const use of usesOf(parameter.parent)) {
+        // A component that shows itself only hands on what it was given.
+        if (found.size > ENOUGH || ts.findAncestor(use.at, (up) => up === parameter.parent)) continue;
+        const given = new Map([...filled, ...use.given]);
+        isUsed = true;
+        for (const t of withOnly(given, () => targets(n))) {
+          const key = t.fn || t.convex || (t.swr || t.query)?.hook;
+          if (t.passed && !t.isGiven && !trail.includes(t.by)) look(t.by, given, [...trail, t.by], near || use.at);
+          else if (key)
+            !isEmpty(t.fn) && !found.has(key) && found.set(key, { target: t, given, at: [near || use.at, use.at] });
+          else if (!t.isHarmless) unread.add(usedIn(use.at));
+        }
+      }
+    };
+    if (by) look(by, by === own ? new Map() : passed, [by]);
+    [asked, choices] = outer;
+    // Told apart by the component that hands it over, else by the one it comes from, else by the line.
+    const places = [...found.values()].map(({ at: [near, far] }) => [usedIn(near), usedIn(far), siteOf(far).line]);
+    const isOnly = (i, k) => places.every((other, j) => j === i || other[k] !== places[i][k]);
+    const all = [...found.values()].map((giver, i) => {
+      const [near, far, line] = places[i];
+      const where = isOnly(i, 0) ? near : isOnly(i, 1) ? far : `${far} (line ${line})`;
+      return { ...giver, when: found.size > 1 ? [where, ...giver.target.when] : [] };
+    });
+    const isNothing = isUsed && !all.length && !unread.size;
+    const result = { found: all, unread: [...unread], isNothing, by };
+    if (by === own) giversOf.set(n, result);
+    return result;
+  }
+
+  function usedIn(n) {
+    return `used in ${componentOf(n) || basename(siteOf(n).file)}`;
+  }
+
+  function isEmpty(fn) {
+    return Boolean(fn?.body && ts.isBlock(fn.body) && !fn.body.statements.length);
+  }
+
+  // Every call to something a component or hook was given, with each function that can be there.
+  function passedIn() {
+    const rows = [];
+    for (const source of ourFiles()) {
+      (function look(n) {
+        if (ts.isCallExpression(n) && target(n.expression).by)
+          for (const { target: t } of givers(n.expression).found)
+            if (t.fn)
+              rows.push({
+                site: siteOf(calledName(n) || n),
+                name: n.expression.getText(),
+                runs: siteOf(nameNode(t.fn) || t.fn),
+              });
+        ts.forEachChild(n, look);
+      })(source);
+    }
+    return rows;
+  }
+
   function named(n, isNew) {
     const value = valueOf(n);
     if (!value) return {};
@@ -812,6 +952,7 @@ export function openTrace(ts, sys, code, facts) {
       const ref = refIn(value.arguments);
       if (ref) return { convex: ref };
     }
+    isHarmless ||= ts.isCallExpression(value);
     return {};
   }
 
@@ -830,6 +971,7 @@ export function openTrace(ts, sys, code, facts) {
     if (ts.isFunctionLike(n) && serverActions.isInline(n)) action ??= { fn: n };
     if (ts.isFunctionLike(n) || ts.isObjectLiteralExpression(n) || ts.isArrayLiteralExpression(n) || ts.isClassLike(n))
       return n;
+    if (ts.isJsxAttributes(n)) return n;
     if (ts.isConditionalExpression(n) && choices) {
       choices.condition = brief(n.condition);
       return next(choices.take ? n.whenFalse : n.whenTrue);
@@ -840,10 +982,14 @@ export function openTrace(ts, sys, code, facts) {
       if (owner && !owner.passed) {
         const found = field(owner, n.name.text, next, depth);
         if (found) return found;
+        if (ts.isJsxAttributes(owner)) return unread(n.getText(), owner, n.name.text);
       }
       const found = declared(symbolOf(n.name), next, depth);
       if (found) return found;
-      return owner?.passed === "props" ? { passed: n.getText() } : null;
+      // `options.onDone()`: only for a field that our own types name, or every `items.map()` would be looked up.
+      const isOwn =
+        owner?.isWhole && (owner.passed === "props" || owner.isRest || isOurs(fileOf(symbolOf(n.name)) || ""));
+      return isOwn ? { ...owner, passed: n.getText(), isWhole: false } : null;
     }
     if (!ts.isCallExpression(n)) return null;
 
@@ -863,6 +1009,8 @@ export function openTrace(ts, sys, code, facts) {
         return bound;
       }
     }
+    const later = loadedLater(n);
+    if (later) return declared(later, next, depth);
     const before = action; // Calling an action gives its answer, not the action.
     const fn = next(n.expression);
     action = before;
@@ -883,8 +1031,11 @@ export function openTrace(ts, sys, code, facts) {
   function declared(symbol, next, depth) {
     const declarations = symbol?.declarations || [];
     const d = declarations.find((x) => x.body) || symbol?.valueDeclaration || declarations[0];
+    isHarmless ||= !d || !isOurs(d.getSourceFile().fileName);
     if (!d) return null;
     action ??= serverActions.of(d);
+    // `Menu.Item = Item`
+    if (ts.isPropertyAccessExpression(d) && ts.isBinaryExpression(d.parent)) return next(d.parent.right);
     if (ts.isFunctionLike(d)) return d.body ? next(d) : null;
     if (ts.isClassLike(d)) return d;
     if (ts.isExportAssignment(d)) return next(d.expression);
@@ -892,15 +1043,15 @@ export function openTrace(ts, sys, code, facts) {
       return declared(unalias(checker.getShorthandAssignmentValueSymbol(d)), next, depth);
     if (ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) || ts.isPropertyDeclaration(d))
       return next(d.initializer);
-    if (ts.isParameter(d)) {
-      return givenFor(d, next) || { passed: label(d.name) };
-    }
+    if (ts.isParameter(d)) return givenFor(d, next) || unfilled(d, d);
     if (ts.isBindingElement(d)) {
       const holder = d.parent.parent;
       if (ts.isParameter(holder)) {
         const all = givenFor(holder, next);
-        const own = all && !all.passed && pick(all, d, next, depth);
-        return own || { passed: label(d.name) };
+        if (!all) return unfilled(holder, d);
+        const isWhole = Boolean(d.dotDotDotToken);
+        if (all.passed) return { ...all, passed: label(d.name), isWhole, isRest: isWhole };
+        return pick(all, d, next, depth) || unread(label(d.name), all, label(d.propertyName || d.name));
       }
       const prepared = ts.isVariableDeclaration(holder) && preparedAction(d, holder.initializer);
       if (prepared) {
@@ -916,7 +1067,51 @@ export function openTrace(ts, sys, code, facts) {
   function givenFor(parameter, next) {
     if (captured.has(parameter)) return next(captured.get(parameter));
     asked.add(parameter);
-    return passed.has(parameter) ? next(passed.get(parameter)) : null;
+    return passed.get(parameter) ? next(passed.get(parameter)) : null;
+  }
+
+  // A parameter, or a part *d* of it, that nothing readable was found for. *isGiven*: what it gets here is known, or
+  // known to be nothing. Otherwise *by* is the parameter to look up. *isWhole*: it holds all that is given.
+  function unfilled(parameter, d) {
+    const isGiven = captured.has(parameter) || passed.has(parameter);
+    isHarmless ||= passed.has(parameter) && !passed.get(parameter);
+    const isRest = Boolean(d.dotDotDotToken);
+    return { passed: label(d.name), by: parameter, isGiven, isRest, isWhole: d === parameter || isRest };
+  }
+
+  // The field *name* of *object*, which was given but holds nothing readable there.
+  function unread(shown, object, name) {
+    isHarmless ||= !mayHave(object, name);
+    return { passed: shown, isGiven: true };
+  }
+
+  // Whether an object can have this field. A plain no needs everything that is spread into it to be readable.
+  function mayHave(object, name) {
+    if (!ts.isObjectLiteralExpression(object) && !ts.isJsxAttributes(object)) return true;
+    return object.properties.some((p) => {
+      if (p.name) return label(p.name) === name;
+      const spread = valueOf(p.expression);
+      return !spread || spread.passed || mayHave(spread, name);
+    });
+  }
+
+  function fileOf(symbol) {
+    return symbol?.declarations?.[0].getSourceFile().fileName;
+  }
+
+  // What `dynamic(() => import("./Card"))` or `lazy(() => import("./cards").then((m) => m.Card))` stands for.
+  function loadedLater(n) {
+    const [load] = n.arguments;
+    if (!load || !ts.isArrowFunction(load) || ts.isBlock(load.body)) return null;
+    let [loading, name] = [load.body, "default"];
+    if (ts.isCallExpression(loading) && calledName(loading)?.text === "then") {
+      const picked = returned(loading.arguments[0]);
+      if (!picked || !ts.isPropertyAccessExpression(picked)) return null;
+      [loading, name] = [loading.expression.expression, picked.name.text];
+    }
+    if (!ts.isCallExpression(loading) || loading.expression.kind !== ts.SyntaxKind.ImportKeyword) return null;
+    const module = checker.getSymbolAtLocation(loading.arguments[0]);
+    return unalias(module && checker.getExportsOfModule(module).find((s) => s.name === name)) || null;
   }
 
   // The action in `const [state, run] = useActionState(save, ...)` or `const { execute } = useAction(save)`.
@@ -950,6 +1145,8 @@ export function openTrace(ts, sys, code, facts) {
 
   // The part of an object or list that `{ save }` or `[, save]` takes out.
   function pick(from, element, next, depth) {
+    isHarmless ||= ts.isCallExpression(from);
+    if (element.dotDotDotToken && ts.isObjectBindingPattern(element.parent)) return from;
     if (ts.isArrayBindingPattern(element.parent)) {
       return ts.isArrayLiteralExpression(from) ? next(from.elements[element.parent.elements.indexOf(element)]) : null;
     }
@@ -965,12 +1162,16 @@ export function openTrace(ts, sys, code, facts) {
       const options = use.options && next(use.options);
       return options && !options.passed ? field(options, name, next, depth) : null;
     }
-    if (!ts.isObjectLiteralExpression(object)) return null;
+    if (!ts.isObjectLiteralExpression(object) && !ts.isJsxAttributes(object)) return null;
+    let handedOn = null; // `<Button {...props} />`, unless the tag has the attribute itself
     for (const p of [...object.properties].reverse()) {
-      if (ts.isSpreadAssignment(p)) {
+      if (ts.isSpreadAssignment(p) || ts.isJsxSpreadAttribute(p)) {
         const spread = next(p.expression);
         const found = spread && !spread.passed && field(spread, name, next, depth);
         if (found) return found;
+        if (ts.isJsxSpreadAttribute(p) && spread?.by && !spread.isGiven) handedOn ??= spread;
+      } else if (ts.isJsxAttribute(p)) {
+        if (label(p.name) === name) return next(p.initializer?.expression || p.initializer);
       } else if (p.name && label(p.name) === name) {
         if (ts.isPropertyAssignment(p)) return next(p.initializer);
         if (ts.isShorthandPropertyAssignment(p))
@@ -978,7 +1179,7 @@ export function openTrace(ts, sys, code, facts) {
         return p;
       }
     }
-    return null;
+    return handedOn && { ...handedOn, passed: name, isWhole: false };
   }
 
   // What a function returns, skipping `return null`.
@@ -1068,7 +1269,7 @@ export function openTrace(ts, sys, code, facts) {
           begins = n;
         around = n;
       }
-      if (isEvent(n) && lineOf(n.getStart(source)) === line && isOwnStart(n)) attribute ??= n;
+      if (isEvent(n) && lineOf(n.getStart(source)) === line && (isOwnStart(n) || isHandedOn(n))) attribute ??= n;
       ts.forEachChild(n, look);
     })(source);
     return (
@@ -1080,6 +1281,12 @@ export function openTrace(ts, sys, code, facts) {
     );
   }
 
+  // `onClick={onDelete}` where some place is known to give `onDelete`.
+  function isHandedOn(attribute) {
+    const given = attribute.initializer.expression;
+    return Boolean(target(given).by) && givers(given).found.length > 0;
+  }
+
   function isEvent(n) {
     return ts.isJsxAttribute(n) && HANDLER.test(n.name.getText()) && Boolean(n.initializer?.expression);
   }
@@ -1088,6 +1295,7 @@ export function openTrace(ts, sys, code, facts) {
   function actions() {
     const found = new Map(); // function -> action
     const pages = pagesShowing();
+    const handedOn = [];
     const add = (fn, about, shownIn) => {
       if (!fn || found.has(fn)) return;
       const reaches = [...reachedFrom(begun(fn).steps)];
@@ -1111,11 +1319,18 @@ export function openTrace(ts, sys, code, facts) {
           };
           const actions = begin === n ? targets(n.initializer.expression).map((t) => t.action?.shown) : [];
           const name = actions.filter(Boolean).join(" or ");
+          // What another component gives, unless what it gives is already listed there.
+          if (!begin && isHandedOn(n))
+            handedOn.push(() => {
+              const { found: all } = givers(n.initializer.expression);
+              if (all.some(({ target: t }) => !found.has(t.fn))) add(n, { ...about, name: nameOf(n) }, source);
+            });
           if (begin) add(begin, { ...about, name: name || nameOf(begin) }, source);
         }
         ts.forEachChild(n, look);
       })(source);
     }
+    for (const add of handedOn) add();
     for (const source of ourFiles()) {
       const file = siteOf(source).file;
       const page = file.match(PAGE);

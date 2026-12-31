@@ -54,10 +54,15 @@ for (const kind of ["query", "trpc"].filter((kind) => answers(kind).length))
     kind,
     engine.queries().map((x) => `${x.what} ${at(x.site)} ${x.handler.name} ${x.handler.file}`),
   );
+// The answers leave out lib/ and `t(...)`, which translates a word.
+const isAnswered = ({ site, name }) => !site.file.startsWith("lib/") && name !== "t";
 if (answers("passed").length)
   compare(
     "passed",
-    (engine.passed?.() || []).map((x) => `${at(x.site)} ${at(x.runs)}`),
+    engine
+      .passed()
+      .filter((x) => isAnswered(x))
+      .map((x) => `${at(x.site)} ${at(x.runs)}`),
   );
 const broken = answers("links")
   .filter((row) => row.endsWith(" GAP"))

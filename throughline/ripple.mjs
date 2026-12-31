@@ -1369,28 +1369,8 @@ export function openRipple(ts, code, facts, known) {
       const inner = given && declaration === parameter && last === root ? known.target(given).fn : null;
       return inner ? [{ fn: inner, sure: true }] : [];
     }
-    const name = functionName(fn);
-    if (!name) return [];
-    // `makeAction(schema, save)`: whoever calls the wrapper says which function it runs.
-    if (declaration === parameter && last === root) {
-      const wrappers = references(name).filter((used) => used.parent.expression === used);
-      const inner = wrappers
-        .map((used) => used.parent.arguments?.[fn.parameters.indexOf(parameter)])
-        .map((value) => value && known.target(value).fn)
-        .filter(Boolean);
-      return [...new Set(inner)].map((fn) => ({ fn, sure: inner.length === 1 }));
-    }
-    if (fn.parameters[0] !== parameter) return [];
-    const key = ts.isBindingElement(declaration) ? label(declaration.propertyName || declaration.name) : label(last);
-    const handlers = references(name)
-      .filter((used) => ts.isJsxOpeningLikeElement(used.parent))
-      .map(
-        (used) =>
-          used.parent.attributes.properties.find((p) => p.name && label(p.name) === key)?.initializer?.expression,
-      )
-      .map((given) => given && known.target(given).fn)
-      .filter(Boolean);
-    return [...new Set(handlers)].map((fn) => ({ fn, sure: handlers.length === 1 }));
+    const all = known.givers(call).map(({ target }) => target);
+    return all.filter((t) => t.fn).map((t) => ({ ...t, sure: t.sure && all.length === 1 }));
   }
 
   // *path* of what *fn* gives back changed. Returns {follow, text}, or {path} to go on from the function itself.
