@@ -85,6 +85,12 @@ export function openEngine(ts, files, libs, packages = {}) {
         projects.map((project) => project.trace.passedIn()),
         (x) => [x.runs],
       ),
+    // Every field of a form, with each place that reads it.
+    fields: () =>
+      unique(
+        projects.map((project) => project.ripple.fields()),
+        (x) => [x.read.file, x.read.line],
+      ),
     // Every `mutate()` of SWR, with each route it asks again.
     reloads: () =>
       unique(

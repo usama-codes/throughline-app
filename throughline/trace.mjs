@@ -94,8 +94,11 @@ export function openTrace(ts, sys, code, facts) {
       loadedBy,
       mutationOf,
       givers: (call) => givers(call.expression).found,
+      giversOf: (n) => givers(n).found,
+      usesOf,
       refIn,
       exported,
+      handlersOf,
       stored: storedAt,
       links: (call) => links.get(call),
       handler: (ref) => convexHandler(exportedValue(...ref.split("#"))),
@@ -1529,6 +1532,12 @@ export function openTrace(ts, sys, code, facts) {
     const call = value && ts.isCallExpression(value) ? value : wrapping(file, name);
     if (call) return call.arguments.map((arg) => target(arg).fn).find(Boolean) || null;
     return value && ts.isFunctionLike(value) && value.body ? value : null;
+  }
+
+  // The same, with every function given to the wrapper: which one answers is up to the wrapper.
+  function handlersOf(file, name) {
+    const given = wrapping(file, name)?.arguments.map((arg) => target(arg).fn) || [];
+    return [...new Set([exported(file, name), ...given])].filter(Boolean);
   }
 
   // The call in `export const POST = withUser(...)`, also through `export const PUT = POST`.

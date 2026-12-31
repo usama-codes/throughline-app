@@ -64,6 +64,7 @@ export function linkFetches(ts, code, routes, values, swr) {
   const links = new Map();
   const gaps = new Map();
   for (const request of requests()) keep(resolve(request));
+  for (const request of sentByForms()) keep({ links: resolve(request).links, gaps: [] });
   for (const request of byKeyOnly()) {
     const { links, gaps } = resolve(request);
     keep({ links, gaps: gaps.filter((gap) => !gap.isUnreadable) });
@@ -130,6 +131,26 @@ export function linkFetches(ts, code, routes, values, swr) {
           for (const url of sent?.urls || [])
             for (const method of sent.methods)
               found.push({ at: n.expression, url, method, via: [], passed: [], isGuess, client: sent.client });
+        }
+        ts.forEachChild(n, look);
+      })(source);
+    }
+    return found;
+  }
+
+  // `<form action="/api/sign-in" method="post">`, which the browser sends without any code. Without a route the address
+  // is a page.
+  function sentByForms() {
+    const found = [];
+    for (const source of code.ourSources()) {
+      if (!source.text.includes("<form") || TEST_FILE.test(siteOf(source).file)) continue;
+      (function look(n) {
+        if (ts.isJsxOpeningElement(n) && n.tagName.getText() === "form") {
+          const given = (name) => n.attributes.properties.find((p) => p.name?.getText() === name)?.initializer;
+          const [action, method] = [given("action"), given("method")];
+          if (action && ts.isStringLiteral(action))
+            for (const way of method ? values.text(method.expression || method) : [["GET"]])
+              found.push({ at: action, url: [action.text], method: way, via: [], passed: [], isForm: true });
         }
         ts.forEachChild(n, look);
       })(source);
@@ -320,6 +341,7 @@ export function linkFetches(ts, code, routes, values, swr) {
           reason: reason + (doubts.length ? `, but ${doubts.join(" and ")}` : ""),
           via: request.via,
           ...(request.client && { client: request.client }),
+          ...(request.isForm && { by: "form" }),
           ...(request.hook && { by: "swr", hook: placeOf(request.hook.expression), key: request.key.map(known) }),
         });
       }

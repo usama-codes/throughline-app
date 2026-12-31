@@ -5,10 +5,12 @@
 // change, and reading `row.spent` uses it. Steps in a path:
 //
 //   "name"  a field          "[]"  any item of a list or map        "#1"  the item at one place in a list
+//   "{any}" a field of a form whose name is not known
 //   "()"    what calling it gives        "!"  what it does when called, not what it gives
 //
 // Going into a function remembers the call, so its result comes back to that call and not to every other one.
 
+import { openForms } from "./forms.mjs";
 import { openLookup } from "./lookup.mjs";
 import { full, short } from "./paths.mjs";
 
@@ -16,7 +18,7 @@ const MAX_EFFECTS = 300;
 const MAX_WORK = 20000;
 const MAX_PATH = 8;
 const MAX_CALLS = 6;
-const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[jt]sx?$/;
+const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 
 // What library calls do with what they are called on, or given.
 const SAME =
@@ -47,7 +49,11 @@ export function openRipple(ts, code, facts, known) {
   let reads = null; // table -> the calls that read it
   let asked, effects, followed, queue, complete; // "file:line" -> effect, and what the current question has followed
 
-  return { ripple };
+  const forms = openForms(ts, code, { ...known, componentOf }, facts.links);
+  let sentInside = null; // call -> the requests that other calls send through it
+  let onRead = null; // when only the places that read a field are wanted: what to do with one
+
+  return { ripple, fields };
 
   function ripple(file, line) {
     asked = { file, line };
@@ -56,16 +62,20 @@ export function openRipple(ts, code, facts, known) {
     const { names, node, starts } = onLine();
     const from = { because: null, distance: 1, confidence: "proven" };
     for (const start of starts) follow({ ...start, isArrived: comesFromServer(start.name) }, from);
-    for (let work = 0; queue.length && complete; work++) {
-      if (work > MAX_WORK) complete = false;
-      else spread(queue.shift());
-    }
+    run();
     const sorted = [...effects.values()].sort((a, b) => a.distance - b.distance);
     const written = node && node.getSourceFile().text.split("\n")[line - 1].trim();
     // A line such as `.set({ name })` is in the middle of the call it belongs to.
     const shown = node && (/^\??\./.test(written) ? written : node.getText().split("\n")[0].trim());
     const targets = names.length ? names.map(label) : node ? [shown] : [];
     return { targets, effects: sorted, complete };
+  }
+
+  function run() {
+    for (let work = 0; queue.length && complete; work++) {
+      if (work > MAX_WORK) complete = false;
+      else spread(queue.shift());
+    }
   }
 
   // ---- What is on the line ----
@@ -102,7 +112,8 @@ export function openRipple(ts, code, facts, known) {
     let found = null;
     (function look(n) {
       if (found || n.end <= first) return;
-      if (n.getStart(source) === first && !ts.isSourceFile(n) && n.kind !== Kind.SyntaxList) found = n;
+      if (n.getStart(source) === first && !ts.isSourceFile(n) && n.kind !== Kind.SyntaxList && !ts.isJsxAttributes(n))
+        found = n;
       else ts.forEachChild(n, look);
     })(source);
     if (found || !/^\??\./.test(text.trim())) return found;
@@ -117,7 +128,10 @@ export function openRipple(ts, code, facts, known) {
     if (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n))
       return climb(n.initializer || n.name, [], [], true).follow;
     if (ts.isMethodDeclaration(n)) return climb(n, [], [], true).follow;
-    if (ts.isJsxAttribute(n)) return n.initializer ? climb(n.initializer, [], [], true).follow : [];
+    if (ts.isJsxAttribute(n))
+      return n.initializer ? [...climb(n.initializer, [], [], true).follow, ...fieldsOn(n.parent.parent, n)] : [];
+    if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n))
+      return [...climb(n, [], [], true).follow, ...fieldsOn(n.openingElement || n)];
     if (ts.isExpressionStatement(n)) {
       const inner = ts.isAwaitExpression(n.expression) ? n.expression.expression : n.expression;
       if (isAssignment(inner)) return climb(inner.right, [], [], true).follow;
@@ -194,7 +208,7 @@ export function openRipple(ts, code, facts, known) {
     const calls = next.calls || [];
     const node = next.name || next.member || next.call;
     const place = node ? node.getSourceFile().fileName + ":" + node.getStart() + ":" + node.end : next.table;
-    const start = `${place} ${calls.map((c) => c.call.pos).join()} `;
+    const start = `${place} ${calls.map((c) => c.id ?? c.call.pos).join()} `;
     // Once all of something is known to change, its parts say nothing new.
     for (let i = 0; i <= path.length; i++) if (followed.has(start + path.slice(0, i).join("."))) return;
     followed.add(start + path.join("."));
@@ -500,6 +514,7 @@ export function openRipple(ts, code, facts, known) {
           continue;
         }
         const result = onReceiver(call, path, calls);
+        part = result.part || part;
         if (result.stored) return done(result.text, result.stored);
         if (result.follow?.length && !result.path) return moved("is gone through", result.follow);
         if (!result.path) return nothing;
@@ -596,6 +611,12 @@ export function openRipple(ts, code, facts, known) {
         const isMap = typeName(n) === "Map"; // Going through a map gives pairs.
         const inner = item && isMap ? ["#1", ...item] : item;
         const list = parent.initializer;
+        const pair = ts.isVariableDeclarationList(list) && isPairs(n, path) && list.declarations[0].name;
+        if (pair && ts.isArrayBindingPattern(pair)) {
+          const [key, value] = pair.elements.map((e) => e.name);
+          const loop = onEachField(key, value, parent.statement, path);
+          return done(loop.text, loop.follow);
+        }
         if (!inner || !ts.isVariableDeclarationList(list)) return nothing;
         return moved(
           "is gone through",
@@ -743,10 +764,16 @@ export function openRipple(ts, code, facts, known) {
           }
         : {};
     }
+    if (isField(path[0]) && /^(get|getAll|has)$/.test(name)) return onField(call, name, path, calls);
     const items = name === "then" ? path : take(path, "[]");
     const follow = [];
     const [given] = call.arguments;
     const callback = given && (ts.isFunctionLike(given) ? given : known.target(given).fn);
+    if (callback && name === "forEach" && isField(path[0]) && forms.isFormData(call.expression.expression)) {
+      const [value, key] = callback.parameters.map((p) => p.name);
+      const loop = onEachField(key, value, callback.body, path);
+      return { text: loop.text, stored: loop.follow };
+    }
     if (callback && items && (GIVES_ITEMS.test(name) || name === "reduce" || name === "then")) {
       const at = name === "reduce" ? [1] : /[sS]ort/.test(name) ? [0, 1] : [0];
       const inside = ts.isFunctionLike(given) ? calls : enter(calls, call, callback);
@@ -1021,6 +1048,11 @@ export function openRipple(ts, code, facts, known) {
     if (name === "useContext" || isUse)
       return path[0] === "{context}" ? { path: path.slice(1) } : path.length ? { isNothing: true } : { path };
 
+    if (owner && /^(append|set)$/.test(name) && forms.isFormData(owner)) {
+      const field = [knownText(call.arguments[0], calls) ?? "{any}", ...(i === 1 ? path : [])];
+      const into = holders(owner, field).map((next) => ({ ...next, since: call }));
+      return { text: `is put in ${owner.getText().split("\n")[0]}`, follow: into };
+    }
     const loading = onLoading(call, i, path) || onQueries(call, i, path) || onBuilding(call, i, path);
     if (loading) return loading;
 
@@ -1052,7 +1084,7 @@ export function openRipple(ts, code, facts, known) {
         follow: into.map((next) => ({ ...next, calls: inside })),
       };
     }
-    const sent = known.links(call);
+    const sent = sentBy(call, calls);
     const option = /(^|\.)fetch$/.test(call.expression.getText()) ? "body" : sent?.[0]?.client === "ky" ? "json" : null;
     const body = sent && i > 0 ? (option ? take(path, option) : path) : null;
     const requested = body
@@ -1126,7 +1158,11 @@ export function openRipple(ts, code, facts, known) {
       if (name === "entries") return { path: ["[]", "#1", ...path.slice(1)] };
       if (name === "assign") return { path };
       // A new key or value: which field it ends up in is not known, so the whole object counts as changed.
-      if (name === "fromEntries" && isItem(path[0])) return { path: [] };
+      if (name === "fromEntries" && isField(path[0]) && path[0] !== "{any}") {
+        onRead?.(call);
+        return onRead ? { isNothing: true } : { path };
+      }
+      if (name === "fromEntries") return { path: [] };
       return { isNothing: true };
     }
     if (ts.isNewExpression(call)) {
@@ -1142,6 +1178,23 @@ export function openRipple(ts, code, facts, known) {
       return i === 0 ? { path } : { isNothing: true };
     }
     return { path: [], text: path.length ? `is given to ${name || "a call"}` : null };
+  }
+
+  // The requests *call* sends. In `send({ url, body })`, a function of ours with the `fetch` in it, the address and so the
+  // request belong to each call of that function: those on the way here, or all of them when none is.
+  function sentBy(call, calls) {
+    const own = known.links(call);
+    if (own) return own;
+    if (!sentInside) {
+      sentInside = new Map();
+      for (const link of facts.links) {
+        const inner = link.via.length && callAt(link.via.at(-1));
+        if (inner) sentInside.set(inner, [...(sentInside.get(inner) || []), link]);
+      }
+    }
+    const all = sentInside.get(call);
+    const mine = all?.filter((link) => calls.some((c) => c.call === callAt(link.site)));
+    return mine?.length ? mine : all;
   }
 
   // What a server action gives comes back through the hook it was handed to.
@@ -1262,6 +1315,147 @@ export function openRipple(ts, code, facts, known) {
     return tables.some((table) => drizzle.tableNames(n).includes(table));
   }
 
+  // ---- Forms ----
+
+  // Each field of a form that a tag takes part in, or only those that *attribute* names or fills in.
+  function fieldsOn(tag, attribute = null) {
+    const name = attribute && label(attribute.name);
+    const isMeant = ({ level: { names, values } }) =>
+      name ? names.has(name) || values.has(name) : names.size + values.size > 0;
+    return forms.sentBy(tag).filter(isMeant).flatMap(readersOf);
+  }
+
+  // What gets a field when its form is sent.
+  function readersOf({ form, field }) {
+    return form.readers.flatMap((reader, i) =>
+      field.names.flatMap(({ text }) => {
+        const unsure = !field.isSure || reader.sure === false;
+        if (reader.made) return [{ call: reader.made, path: [text], calls: [], unsure }];
+        if (reader.link) return bodyOf(reader.link).map((call) => ({ call, path: [text], calls: [], unsure }));
+        const { fn, action, captured, skips = 0, hook, value } = reader;
+        const isSafe = action && known.isSafeAction(action);
+        const parameter = fn.parameters[isSafe ? 0 : skips];
+        if (!parameter) return [];
+        const calls = enter([], value, fn, { captured, isShifted: true, isForm: true, hook, id: `${value.pos}#${i}` });
+        return bind(parameter.name, isSafe ? ["parsedInput", text] : [text]).map((next) => ({
+          ...next,
+          calls,
+          unsure,
+        }));
+      }),
+    );
+  }
+
+  // `form.get("title")`, with the name written there or given to the function it is in, as in `field(form, "title")`.
+  function onField(call, name, [field, ...rest], calls) {
+    const [asked] = call.arguments;
+    if (!asked) return {};
+    const path = name === "getAll" ? ["[]", ...rest] : name === "has" ? [] : rest;
+    const own = parameterOf(asked);
+    const given = own && givenIn(calls).get(own);
+    const text = knownText(asked, calls);
+    const unsure = { follow: [{ call, path, calls, unsure: true }] };
+    if (text !== null) {
+      if (field === "{any}") return onRead ? {} : unsure;
+      if (text !== field) return {};
+      onRead?.(given || asked);
+      return onRead ? {} : { path, part: brief(call) };
+    }
+    if (own && !given && field !== "{any}") {
+      // A function inside the one that has the form: the places that call it with this name.
+      const at = own.parent.parameters.indexOf(own);
+      const uses = known.usesOf(own.parent).filter((use) => knownText(use.at.arguments?.[at], calls) === field);
+      if (onRead) uses.forEach((use) => onRead(use.at.arguments[at]));
+      const follow = uses.map((use) => ({ call, path, calls: enter(calls, use.at, own.parent) }));
+      return onRead ? {} : { follow: follow.filter((next) => next.calls) };
+    }
+    return !onRead && forms.isFormData(call.expression.expression) ? unsure : {};
+  }
+
+  // The parameter that *n* names, or null.
+  function parameterOf(n) {
+    const d = ts.isIdentifier(n) && symbolOf(n)?.valueDeclaration;
+    return d && ts.isParameter(d) ? d : null;
+  }
+
+  // The text *n* always is, or null.
+  function knownText(n, calls) {
+    if (!n) return null;
+    n = ts.skipOuterExpressions(n);
+    const own = parameterOf(n);
+    const given = own && givenIn(calls).get(own);
+    if (given) return knownText(given, []);
+    if (ts.isStringLiteralLike(n)) return n.text;
+    const type = checker.getTypeAtLocation(n);
+    return type.isStringLiteral() ? type.value : null;
+  }
+
+  function isField(step) {
+    return step !== undefined && !isItem(step) && !/^(\(\)|!|\{context\})$/.test(step);
+  }
+
+  // Whether going through *n* gives each name and value of a form.
+  function isPairs(n, path) {
+    if (!isField(path[0])) return false;
+    const isEntries =
+      ts.isCallExpression(n) && calledText(n) === "entries" && ts.isPropertyAccessExpression(n.expression);
+    return forms.isFormData(isEntries ? n.expression.expression : n);
+  }
+
+  // `form.forEach((value, name) => ...)` and `for (const [name, value] of form)`. A loop that looks at the name can be
+  // for other fields than this one, so it is named but not followed.
+  function onEachField(key, value, body, path) {
+    if (onRead) return { follow: [] };
+    let isPicked = false;
+    (function look(n) {
+      const isTest = ts.isIfStatement(n) || ts.isSwitchStatement(n) || ts.isConditionalExpression(n);
+      const test = isTest && (n.expression || n.condition);
+      isPicked ||= Boolean(test && key && ts.isIdentifier(key) && names(test, symbolOf(key)));
+      ts.forEachChild(n, look);
+    })(body);
+    if (isPicked || !value) return { text: "is gone through by name", follow: [] };
+    return { text: "is gone through", follow: bind(value, path.slice(1)).map((next) => ({ ...next, unsure: true })) };
+  }
+
+  function names(n, symbol) {
+    if (ts.isIdentifier(n) && symbolOf(n) === symbol) return true;
+    return Boolean(ts.forEachChild(n, (child) => names(child, symbol)));
+  }
+
+  // Every field of a form, and every `form.append("title", ...)`, with each place that reads it.
+  function fields() {
+    const rows = new Map();
+    const add = (at, name, starts) => {
+      const site = siteOf(at);
+      [asked, effects, followed, queue, complete] = [{}, new Map(), new Set(), [], true];
+      onRead = (n) => {
+        const read = siteOf(n);
+        if (!TEST_FILE.test(read.file)) rows.set(JSON.stringify([site, read]), { site, name, read });
+      };
+      for (const start of starts) follow(start, { because: null, distance: 1, confidence: "proven" });
+      run();
+      onRead = null;
+    };
+    for (const form of forms.forms())
+      for (const field of form.fields)
+        for (const name of field.names)
+          add(name.at, name.text, readersOf({ form, field: { ...field, names: [name] } }));
+    for (const source of code.ourSources()) {
+      if (!source.text.includes("FormData") || TEST_FILE.test(siteOf(source).file)) continue;
+      (function look(n) {
+        const isPut = ts.isCallExpression(n) && /^(append|set)$/.test(calledText(n)) && n.arguments.length > 1;
+        const owner = isPut && ts.isPropertyAccessExpression(n.expression) && n.expression.expression;
+        const text = owner && forms.isFormData(owner) ? knownText(n.arguments[0], []) : null;
+        if (text !== null) {
+          const into = holders(owner, [text]).map((next) => ({ ...next, since: n }));
+          add(n.arguments[0], text, into);
+        }
+        ts.forEachChild(n, look);
+      })(source);
+    }
+    return [...rows.values()];
+  }
+
   function onAttribute(attribute, path, done) {
     const tag = attribute.parent.parent.tagName;
     const name = attribute.name.getText();
@@ -1271,9 +1465,15 @@ export function openRipple(ts, code, facts, known) {
         isCarried: path.length > 0,
       });
     if (name === "value" && swr.isConfig(tag)) return onConfig(path, done);
-    if (/^[a-z]/.test(tag.getText())) return done(path[0] === "!" ? "runs from here" : "is used on screen");
+    // From the server to a form and back takes someone pressing save, so that is as far as this goes.
+    const sent = path.length || isArrived ? [] : forms.sentWith(attribute).flatMap(readersOf);
+    if (/^[a-z]/.test(tag.getText()))
+      return done(
+        path[0] === "!" ? "runs from here" : sent.length ? "is sent with this form" : "is used on screen",
+        sent,
+      );
     const component = componentOf(tag);
-    return done(`is passed to ${tag.getText()}`, component ? propsOf(component, [name, ...path]) : []);
+    return done(`is passed to ${tag.getText()}`, [...(component ? propsOf(component, [name, ...path]) : []), ...sent]);
   }
 
   // `<SWRConfig value={{ fetcher, fallback: { "/api/user": user } }}>` is for every hook inside it.
@@ -1377,6 +1577,12 @@ export function openRipple(ts, code, facts, known) {
   function leave(fn, path, calls, isStart = false) {
     const name = functionName(fn);
     const last = calls.at(-1);
+    if (last?.fn === fn && last.isForm) {
+      // What a form's function gives back is the new state of `useActionState`, when it has one.
+      const isBack = last.hook && path[0] !== "!";
+      const follow = isBack ? [{ call: last.hook, path: ["#0", ...path], calls: [], isArrived: true }] : [];
+      return { text: `is returned by ${name ? label(name) : "this function"}`, follow };
+    }
     if (last?.fn === fn) {
       const before = calls.slice(0, -1);
       const isSafe = ts.isCallExpression(fn.parent) && isSafeClient(fn.parent) && path[0] !== "!";
@@ -1482,21 +1688,22 @@ export function openRipple(ts, code, facts, known) {
       : "decides which value is used";
   }
 
-  // The calls in a route handler that read the body of the request: `request.json()`.
+  // The calls in a route handler that read the body of the request: `request.json()` or `request.formData()`.
   function bodyOf(link) {
-    const fn = known.exported(link.handler.file, link.handler.name);
-    const request = fn?.parameters[0]?.name;
     const found = [];
-    if (!request || !ts.isIdentifier(request)) return found;
-    (function look(n) {
-      if (ts.isCallExpression(n) && (readsBody(n, label(request)) || isBodyReader(n, label(request)))) found.push(n);
-      ts.forEachChild(n, look);
-    })(fn);
+    for (const fn of known.handlersOf(link.handler.file, link.handler.name)) {
+      const request = fn.parameters[0]?.name;
+      if (!request || !ts.isIdentifier(request)) continue;
+      (function look(n) {
+        if (ts.isCallExpression(n) && (readsBody(n, label(request)) || isBodyReader(n, label(request)))) found.push(n);
+        ts.forEachChild(n, look);
+      })(fn);
+    }
     return found;
   }
 
   function readsBody(n, request) {
-    return ts.isCallExpression(n) && n.expression.getText() === `${request}.json`;
+    return ts.isCallExpression(n) && [`${request}.json`, `${request}.formData`].includes(n.expression.getText());
   }
 
   // `readJson(request)`, one of our own functions that gives back `request.json()`.
