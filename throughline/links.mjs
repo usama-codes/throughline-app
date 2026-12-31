@@ -145,7 +145,7 @@ export function linkFetches(ts, code, routes, values, swr) {
     for (const source of code.ourSources()) {
       if (!source.text.includes("<form") || TEST_FILE.test(siteOf(source).file)) continue;
       (function look(n) {
-        if (ts.isJsxOpeningElement(n) && n.tagName.getText() === "form") {
+        if (ts.isJsxOpeningLikeElement(n) && n.tagName.getText() === "form") {
           const given = (name) => n.attributes.properties.find((p) => p.name?.getText() === name)?.initializer;
           const [action, method] = [given("action"), given("method")];
           if (action && ts.isStringLiteral(action))

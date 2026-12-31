@@ -61,7 +61,7 @@ export function openForms(ts, code, known, links) {
     if (!/<form\b|<Form\b/i.test(source.text)) return [];
     const found = [];
     (function look(n) {
-      if (ts.isJsxElement(n) && isForm(n.openingElement)) found.push(...finished(formAt(n)));
+      if (ts.isJsxOpeningLikeElement(n) && isForm(n)) found.push(...finished(formAt(n)));
       ts.forEachChild(n, look);
     })(source);
     return found;
@@ -73,10 +73,9 @@ export function openForms(ts, code, known, links) {
     return name === "form" || (name === "Form" && !componentOf(tag) && attributeOf(tag, "action", null) !== null);
   }
 
-  function formAt(element) {
-    const own = componentAround(element);
-    const tag = element.openingElement;
-    const within = scan(element.children, own);
+  function formAt(tag) {
+    const own = componentAround(tag);
+    const within = childrenOf(tag, own);
     return {
       tag,
       own,
@@ -105,7 +104,7 @@ export function openForms(ts, code, known, links) {
     if (!shown.length || trail.length > MAX_DEPTH) return [closed(form)];
     return shown.flatMap(({ at }) => {
       const own = componentAround(at);
-      const given = scan(form.takesChildren && ts.isJsxElement(at.parent) ? at.parent.children : [], own);
+      const given = form.takesChildren ? childrenOf(at, own) : scan([], own);
       return finished(
         {
           tag: form.tag,
@@ -157,6 +156,15 @@ export function openForms(ts, code, known, links) {
     };
     nodes.forEach(look);
     return found;
+  }
+
+  // What is between the start and the end of *tag*. For `<form {...props} />` that is what the component is given.
+  function childrenOf(tag, own) {
+    if (ts.isJsxElement(tag.parent) && tag.parent.openingElement === tag) return scan(tag.parent.children, own);
+    const given = attributeOf(tag, "children", own);
+    const found = scan(given?.value ? [given.value] : [], own);
+    const isHandedOn = given?.prop || (given?.value && propOf(given.value, own)?.name) === "children";
+    return { ...found, takesChildren: found.takesChildren || Boolean(isHandedOn) };
   }
 
   function scanned(component, depth) {

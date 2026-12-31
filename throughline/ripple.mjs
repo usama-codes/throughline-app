@@ -1159,8 +1159,9 @@ export function openRipple(ts, code, facts, known) {
       if (name === "assign") return { path };
       // A new key or value: which field it ends up in is not known, so the whole object counts as changed.
       if (name === "fromEntries" && isField(path[0]) && path[0] !== "{any}") {
-        onRead?.(call);
-        return onRead ? { isNothing: true } : { path };
+        const isKept = !leavesOut(call.arguments[0], path[0]);
+        if (isKept) onRead?.(call);
+        return onRead || !isKept ? { isNothing: true } : { path };
       }
       if (name === "fromEntries") return { path: [] };
       return { isNothing: true };
@@ -1392,6 +1393,24 @@ export function openRipple(ts, code, facts, known) {
 
   function isField(step) {
     return step !== undefined && !isItem(step) && !/^(\(\)|!|\{context\})$/.test(step);
+  }
+
+  // Whether *n* filters out the field called *field*: `.filter(([name]) => name !== "file")`.
+  function leavesOut(n, field) {
+    if (ts.isCallExpression(n) && calledText(n) === "filter" && n.arguments[0]) {
+      const isOther = (test) =>
+        ts.isBinaryExpression(test) &&
+        /^!==?$/.test(test.operatorToken.getText()) &&
+        [test.left, test.right].some((side) => ts.isStringLiteralLike(side) && side.text === field);
+      const { body } = n.arguments[0];
+      const isAll = (test) =>
+        isOther(test) ||
+        (ts.isBinaryExpression(test) &&
+          test.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+          (isAll(ts.skipParentheses(test.left)) || isAll(ts.skipParentheses(test.right))));
+      if (body && isAll(ts.skipParentheses(body))) return true;
+    }
+    return Boolean(ts.forEachChild(n, (child) => leavesOut(child, field)));
   }
 
   // Whether going through *n* gives each name and value of a form.
@@ -1692,14 +1711,21 @@ export function openRipple(ts, code, facts, known) {
   function bodyOf(link) {
     const found = [];
     for (const fn of known.handlersOf(link.handler.file, link.handler.name)) {
-      const request = fn.parameters[0]?.name;
-      if (!request || !ts.isIdentifier(request)) continue;
+      const request = requestOf(fn.parameters[0]?.name);
+      if (!request) continue;
       (function look(n) {
         if (ts.isCallExpression(n) && (readsBody(n, label(request)) || isBodyReader(n, label(request)))) found.push(n);
         ts.forEachChild(n, look);
       })(fn);
     }
     return found;
+  }
+
+  // The name a route has for the request: `(request) =>`, or `({ req, user }) =>` when a wrapper hands it over.
+  function requestOf(given) {
+    if (!given || !ts.isObjectBindingPattern(given)) return given;
+    const part = given.elements.find((e) => /^req(uest)?$/.test(label(e.propertyName || e.name)));
+    return part && ts.isIdentifier(part.name) ? part.name : null;
   }
 
   function readsBody(n, request) {

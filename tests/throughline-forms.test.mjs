@@ -374,3 +374,90 @@ test("A loop over the form is followed, but only named when it picks fields by n
   assert.ok(reached.some((line) => line.includes('"each"')));
   assert.ok(!reached.some((line) => line.includes('console.log("image"')));
 });
+
+test("A route that a wrapper gives the request in an object reads what is sent to it", () => {
+  const wrapped = (inside) => `import { withUser } from "@/with-user";
+export const POST = withUser(async ({ req, user }) => {
+${inside}
+});
+`;
+  const repo = new Repo({
+    "with-user.ts": `export const withUser = (handler: any) => async (req: Request) => handler({ req, user: "me" });
+`,
+    "app/api/import/route.ts": wrapped(`  const form = await req.formData();
+  const file = form.get("file");
+  console.log(file);`),
+    "app/api/rename/route.ts": wrapped(`  const { name } = await req.json();
+  console.log(name);`),
+    "page.tsx": `export function Page({ file, name }: { file: File; name: string }) {
+  const send = async () => {
+    const form = new FormData();
+    form.append("file", file);
+    await fetch("/api/import", { method: "POST", body: form });
+    await fetch("/api/rename", {
+      method: "POST",
+      body: JSON.stringify({
+        name: name.trim(),
+      }),
+    });
+  };
+  return <button onClick={send}>Send</button>;
+}
+`,
+  });
+  assert.deepEqual(repo.fields(), ['form.append("file", file); > const file = form.get("file");']);
+  assert.ok(repo.reaches("page.tsx", "name: name.trim()").includes("console.log(name);"));
+});
+
+test("A field that is filtered out by name is not in what is made of the rest", () => {
+  const repo = new Repo({
+    "page.tsx": `export function Page() {
+  const save = (form: FormData) => {
+    const rest = Object.fromEntries(Array.from(form.entries()).filter(([key]) => key !== "file" && key !== "id"));
+    console.log(rest);
+  };
+  return (
+    <form action={save}>
+      <input name="file" />
+      <input name="title" />
+    </form>
+  );
+}
+`,
+  });
+  assert.deepEqual(repo.fields(), [
+    '<input name="title" /> > const rest = Object.fromEntries(Array.from(form.entries()).filter(([key]) => key !== "file" && key !== "id"));',
+  ]);
+});
+
+test("A component that hands everything it is given to a form gets the inputs written inside it", () => {
+  const repo = new Repo({
+    "shell.tsx": `export function Bare(props: any) {
+  return <form data-slot="bare" {...props} />;
+}
+export function Shell({ className, ...props }: any) {
+  return <Bare className={className} {...props} />;
+}
+`,
+    "page.tsx": `import { Bare, Shell } from "./shell";
+export function One() {
+  return (
+    <Bare action={(form: FormData) => console.log(1, form.get("title"))}>
+      <input name="title" />
+    </Bare>
+  );
+}
+export function Two() {
+  return (
+    <Shell action={(form: FormData) => console.log(2, form.get("title"))}>
+      <input name="title" required />
+    </Shell>
+  );
+}
+`,
+  });
+  assert.deepEqual(repo.fields(), [
+    '<input name="title" /> > <Bare action={(form: FormData) => console.log(1, form.get("title"))}>',
+    '<input name="title" required /> > <Shell action={(form: FormData) => console.log(2, form.get("title"))}>',
+  ]);
+});
