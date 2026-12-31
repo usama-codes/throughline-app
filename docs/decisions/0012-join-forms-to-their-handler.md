@@ -47,7 +47,7 @@ three are Remix routes in documenso. openstatus is too big to open whole, so onl
 
 ## Not covered
 
-- React Hook Form: `register("title")` and `<FormField name="title">`.
+- React Hook Form, which has [its own decision](0013-trace-react-hook-form-to-its-useform.md).
 - Names worked out while running, such as `form.append(key, value)` or a name with a number in it.
 - `new FormData(...)` made in another function than the one that runs on submit.
 - Inputs outside the form that point to it with `form="id"`.

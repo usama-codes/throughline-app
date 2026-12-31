@@ -84,7 +84,7 @@ Answer keys were written from the source first, then compared with what the tool
 | React Query: Ripple, places found | the same four repos | 84 of 85, and 399 extra |
 | tRPC: calls joined to their procedure, and reloads | 124 places in threads-clone, photography-website and nextjs-sessionauth-template | 124 of 124, none invented |
 | tRPC: Trace, steps found | the same three repos | 66 of 66, and 58 extra |
-| tRPC: Ripple, places found | the same three repos | 70 of 76, and 136 extra |
+| tRPC: Ripple, places found | the same three repos | 70 of 76, and 302 extra |
 | `ky`: requests to their route, and reloads | 45 places in nextjs-15-social-media-app | 45 of 45, none invented |
 | `ky`: Trace, steps found | the same repo | 12 of 12, none extra |
 | `ky`: Ripple, places found | the same repo | 21 of 29, and 6 extra |
@@ -93,9 +93,11 @@ Answer keys were written from the source first, then compared with what the tool
 | Server actions: Ripple, places found | 7 lines in all three | 30 of 31, and 36 extra |
 | Functions passed in: each one that a prop or argument can be | 127 pairs in raqam-ai, threads-clone, menufic and airbnb-clone | 117 of 127, none invented |
 | Functions passed in: Trace, steps found | 8 requests in three of these | 81 of 81, and 47 extra |
-| Functions passed in: Ripple, places found | 5 lines in all four | 31 of 32, and 259 extra |
+| Functions passed in: Ripple, places found | 5 lines in all four | 31 of 32, and 278 extra |
 | Form fields: input to each line that reads it | 74 pairs in the Trello clone, saas-starter, nextjs-sessionauth-template, Vercel's chatbot and ecommerce-template | 74 of 74, none invented |
-| Form fields: Ripple, places found | 14 lines in the same five repos | 69 of 76, and 265 extra |
+| Form fields: Ripple, places found | 14 lines in the same five repos | 69 of 76, and 281 extra |
+| React Hook Form: field to each line that gets it | 129 pairs in taxonomy, airbnb-clone, nextjs-15-social-media-app, threads-clone and nextjs-prisma-boilerplate | 129 of 129, none invented |
+| React Hook Form: Ripple, places found | 18 lines in the same five repos | 112 of 119, and 328 extra |
 | Monorepo: Trace, steps found | 8 requests in two repos | 28 of 28, none extra |
 | Monorepo: Ripple, places found | 6 lines in the same two repos | 39 of 39, and 19 extra |
 | Monorepo: calls to functions shared between packages | 26 functions in Dub | 90 of 90 |
@@ -126,6 +128,9 @@ first, all with one cause, and none of 36 after it was fixed ([details](docs/dec
 Form fields were tuned on the five repos they are scored on: the first version found 61 of the 74. On eleven repos it was
 not tuned on, it joined 39 of the 57 lines that read a form at first, and 47 after two fixes. Seven of the last ten are sent
 from outside the repo ([details](docs/decisions/0012-join-forms-to-their-handler.md)).
+React Hook Form's Ripple row is from after fixes: the first version found 93 of the 119. On fifteen repos it was not tuned on,
+the first run crashed on one and joined 380 of the 432 field names in the others, counted against a text search. After fixes
+it is 769 of 803 in all fifteen ([details](docs/decisions/0013-trace-react-hook-form-to-its-useform.md)).
 Method: [evals/by-hand.md](evals/by-hand.md).
 
 ```bash
@@ -143,8 +148,8 @@ npm test
 - `fetch`, axios, `ky`, SWR, React Query, tRPC, Convex calls and server actions are followed across the network, not
   `ofetch`, `got` or tRPC subscriptions. Routes in the older `pages/api` folder are not read.
 - A tRPC router must be in the same repo as the screens that call it.
-- Form fields are followed for plain forms and `FormData`. React Hook Form, Remix routes and field names worked out while
-  running are not.
+- Form fields are followed for plain forms, `FormData` and React Hook Form. Formik, TanStack Form, Remix routes and field
+  names worked out while running are not.
 - In a monorepo, a package is followed to its source, but not to files that are only made by a build.
 - Large repos are slow: Dub (2,320 files) takes about a minute and a half to open by name, and 1 GB of memory.
 - A function handed to a component as a prop is followed, unless it is added with `cloneElement` or comes from a library's
