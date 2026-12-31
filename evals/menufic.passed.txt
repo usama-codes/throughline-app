@@ -1,0 +1,41 @@
+# Written by hand before passed-in functions were followed, from the source.
+# Each row: the line that calls a function it was given, then the line of each function that can be there.
+# Not listed: calls that only run a state setter or a library's function, and `t(...)`, which translates a word.
+src/components/EditDeleteOptions/EditDeleteOptions.tsx:63 src/components/EditMenu/Categories/CategoryElement.tsx:68
+src/components/EditDeleteOptions/EditDeleteOptions.tsx:63 src/components/EditMenu/Menus/MenuElement.tsx:86
+src/components/EditDeleteOptions/EditDeleteOptions.tsx:63 src/pages/restaurant/index.tsx:45
+src/components/EditDeleteOptions/EditDeleteOptions.tsx:77 src/components/EditMenu/Categories/CategoryElement.tsx:67
+src/components/EditDeleteOptions/EditDeleteOptions.tsx:77 src/components/EditMenu/Menus/MenuElement.tsx:85
+src/components/EditDeleteOptions/EditDeleteOptions.tsx:77 src/pages/restaurant/index.tsx:44
+src/components/EditDeleteOptions/EditDeleteOptions.tsx:77 src/pages/restaurant/[restaurantId]/banners.tsx:47
+src/components/Forms/BannerForm.tsx:33 src/pages/restaurant/[restaurantId]/banners.tsx:150
+src/components/Forms/BannerForm.tsx:60 src/pages/restaurant/[restaurantId]/banners.tsx:150
+src/components/Forms/CategoryForm.tsx:35 src/components/EditMenu/Categories/CategoryElement.tsx:81
+src/components/Forms/CategoryForm.tsx:35 src/components/EditMenu/Categories/Categories.tsx:150
+src/components/Forms/CategoryForm.tsx:47 src/components/EditMenu/Categories/CategoryElement.tsx:81
+src/components/Forms/CategoryForm.tsx:47 src/components/EditMenu/Categories/Categories.tsx:150
+src/components/Forms/CategoryForm.tsx:87 src/components/EditMenu/Categories/CategoryElement.tsx:81
+src/components/Forms/CategoryForm.tsx:87 src/components/EditMenu/Categories/Categories.tsx:150
+src/components/Forms/CategoryForm.tsx:38 src/components/EditMenu/Categories/Categories.tsx:149
+src/components/Forms/MenuForm.tsx:33 src/components/EditMenu/Menus/Menus.tsx:135
+src/components/Forms/MenuForm.tsx:33 src/components/EditMenu/Menus/MenuElement.tsx:93
+src/components/Forms/MenuForm.tsx:42 src/components/EditMenu/Menus/Menus.tsx:135
+src/components/Forms/MenuForm.tsx:42 src/components/EditMenu/Menus/MenuElement.tsx:93
+src/components/Forms/MenuForm.tsx:82 src/components/EditMenu/Menus/Menus.tsx:135
+src/components/Forms/MenuForm.tsx:82 src/components/EditMenu/Menus/MenuElement.tsx:93
+src/components/Forms/MenuItemForm.tsx:36 src/components/EditMenu/MenuItems/MenuItemElement.tsx:177
+src/components/Forms/MenuItemForm.tsx:36 src/components/EditMenu/MenuItems/MenuItems.tsx:119
+src/components/Forms/MenuItemForm.tsx:47 src/components/EditMenu/MenuItems/MenuItemElement.tsx:177
+src/components/Forms/MenuItemForm.tsx:47 src/components/EditMenu/MenuItems/MenuItems.tsx:119
+src/components/Forms/MenuItemForm.tsx:106 src/components/EditMenu/MenuItems/MenuItemElement.tsx:177
+src/components/Forms/MenuItemForm.tsx:106 src/components/EditMenu/MenuItems/MenuItems.tsx:119
+src/components/Forms/RestaurantForm.tsx:34 src/pages/restaurant/index.tsx:55
+src/components/Forms/RestaurantForm.tsx:34 src/pages/restaurant/index.tsx:122
+src/components/Forms/RestaurantForm.tsx:43 src/pages/restaurant/index.tsx:55
+src/components/Forms/RestaurantForm.tsx:43 src/pages/restaurant/index.tsx:122
+src/components/Forms/RestaurantForm.tsx:95 src/pages/restaurant/index.tsx:55
+src/components/Forms/RestaurantForm.tsx:95 src/pages/restaurant/index.tsx:122
+src/components/ImageUpload/CropModal.tsx:50 src/components/ImageUpload/ImageUpload.tsx:53
+src/components/ImageUpload/ImageUpload.tsx:65 src/components/Forms/BannerForm.tsx:71
+src/components/ImageUpload/ImageUpload.tsx:65 src/components/Forms/MenuItemForm.tsx:137
+src/components/ImageUpload/ImageUpload.tsx:65 src/components/Forms/RestaurantForm.tsx:130

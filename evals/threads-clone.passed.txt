@@ -1,0 +1,7 @@
+# Written by hand before passed-in functions were followed, from the source.
+# Each row: the line that calls a function it was given, then the line of each function that can be there.
+# Not listed: calls that only run a state setter or a library's function, and `t(...)`, which translates a word.
+src/components/buttons/like-button.tsx:53 src/components/cards/post-card.tsx:58
+src/components/buttons/like-button.tsx:53 src/components/cards/post-reply-card.tsx:73
+src/components/buttons/like-button.tsx:53 src/components/cards/post-parent-card.tsx:59
+src/components/create-post-input.tsx:42 src/components/cards/create-post-card.tsx:159

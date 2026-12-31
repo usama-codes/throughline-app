@@ -1,0 +1,32 @@
+# Written by hand before passed-in functions were followed, from the source.
+# Each row: the line that calls a function it was given, then the line of each function that can be there.
+# Not listed: calls that only run a state setter or a library's function, and `t(...)`, which translates a word.
+# onCloseModal is never written in a tag: Modal.Window adds it to its children with React's cloneElement.
+components/Calender.tsx:20 components/modals/SearchModal.tsx:61
+components/Calender.tsx:20 app/listings/[listingId]/_components/ListingClient.tsx:109
+components/ConfirmDelete.tsx:20 components/ListingMenu.tsx:37
+components/ConfirmDelete.tsx:28 components/modals/Modal.tsx:50
+components/ConfirmDelete.tsx:38 components/modals/Modal.tsx:50
+components/ListingMenu.tsx:43 components/modals/Modal.tsx:50
+components/ListingMenu.tsx:50 components/modals/Modal.tsx:50
+components/ListingMenu.tsx:57 components/modals/Modal.tsx:50
+components/modals/AuthModal.tsx:79 components/modals/Modal.tsx:50
+components/modals/RentModal.tsx:108 components/modals/Modal.tsx:50
+components/modals/SearchModal.tsx:110 components/modals/Modal.tsx:50
+components/ImageUpload.tsx:31 components/modals/RentModal.tsx:80
+components/LoadMore.tsx:30 services/listing.ts:6
+components/LoadMore.tsx:30 services/properties.ts:7
+components/LoadMore.tsx:30 services/reservation.ts:10
+components/Menu.tsx:103 components/navbar/UserMenu.tsx:57
+components/Menu.tsx:103 components/modals/Modal.tsx:70
+components/inputs/CategoryButton.tsx:35 components/modals/RentModal.tsx:80
+components/inputs/Counter.tsx:25 components/modals/RentModal.tsx:80
+components/inputs/Counter.tsx:25 components/modals/SearchModal.tsx:61
+components/inputs/Counter.tsx:30 components/modals/RentModal.tsx:80
+components/inputs/Counter.tsx:30 components/modals/SearchModal.tsx:61
+components/inputs/CountrySelect.tsx:32 components/modals/RentModal.tsx:80
+components/inputs/CountrySelect.tsx:32 components/modals/SearchModal.tsx:61
+hooks/useKeyPress.ts:12 components/modals/Modal.tsx:50
+hooks/useKeyPress.ts:12 components/Menu.tsx:130
+hooks/useOutsideClick.ts:19 components/modals/Modal.tsx:50
+hooks/useOutsideClick.ts:19 components/Menu.tsx:130
