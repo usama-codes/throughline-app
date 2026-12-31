@@ -92,7 +92,7 @@ Answer keys were written from the source first, then compared with what the tool
 | Server actions: Trace, steps found | 11 requests in the Trello clone and Dub | 52 of 52, none extra |
 | Server actions: Ripple, places found | 7 lines in all three | 30 of 31, and 36 extra |
 | Functions passed in: each one that a prop or argument can be | 127 pairs in raqam-ai, threads-clone, menufic and airbnb-clone | 117 of 127, none invented |
-| Functions passed in: Trace, steps found | 9 requests in three of these | 81 of 81, and 47 extra |
+| Functions passed in: Trace, steps found | 8 requests in three of these | 81 of 81, and 47 extra |
 | Functions passed in: Ripple, places found | 5 lines in all four | 31 of 32, and 259 extra |
 | Monorepo: Trace, steps found | 8 requests in two repos | 28 of 28, none extra |
 | Monorepo: Ripple, places found | 6 lines in the same two repos | 39 of 39, and 19 extra |
