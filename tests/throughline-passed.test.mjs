@@ -267,3 +267,58 @@ test("A trace can start at a button that only hands on a prop", () => {
   });
   assert.deepEqual(repo.steps("button.tsx", "<button"), ["Adds to goals"]);
 });
+
+test("A function picked out of a store is followed, and the picking is not taken for it", () => {
+  const store = (made) => `import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import { add_goals } from "./goals";
+interface Store { save: () => void }
+export const useStore = ${made};
+`;
+  for (const made of [
+    "create<Store>((set: any) => ({ save: () => { add_goals(); set({}); } }))",
+    'create<Store>()(persist((set: any) => ({ save: () => { add_goals(); set({}); } }), { name: "x" }))',
+  ]) {
+    const repo = new Repo({
+      "button.tsx": BUTTON,
+      "store.ts": store(made),
+      "page.tsx": `import { Save } from "./button";
+import { useStore } from "./store";
+export function Page() { const save = useStore((state) => state.save); return <Save onSave={save} />; }
+`,
+    });
+    assert.deepEqual(repo.tables("button.tsx", "const press"), ["goals"]);
+    const picked = repo.engine().passed();
+    assert.deepEqual(
+      picked.map((x) => `${x.name} ${x.runs.file}`),
+      ["onSave store.ts"],
+    );
+  }
+});
+
+test("What a library's store gives is not guessed", () => {
+  const repo = new Repo({
+    "button.tsx": BUTTON,
+    "page.tsx": `import { useSelector } from "react-redux";
+import { Save } from "./button";
+export function Page() { const save = useSelector((state: any) => state.save); return <Save onSave={save} />; }
+`,
+  });
+  assert.deepEqual(repo.engine().passed(), []);
+});
+
+test("A function given only sometimes, or with another to fall back on, is followed", () => {
+  const repo = new Repo({
+    "button.tsx": BUTTON,
+    "a.tsx": `import { Save } from "./button";
+import { add_goals } from "./goals";
+export function A({ canEdit }: any) { return <Save onSave={canEdit && (() => add_goals())} />; }
+`,
+    "b.tsx": `import { Save } from "./button";
+import { add_notes } from "./notes";
+export function B({ other }: any) { return <Save onSave={canEdit ? add_notes : undefined} />; }
+declare const canEdit: boolean;
+`,
+  });
+  assert.deepEqual(repo.tables("button.tsx", "const press").sort(), ["goals", "notes"]);
+});

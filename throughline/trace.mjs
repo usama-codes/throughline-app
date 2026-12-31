@@ -9,7 +9,7 @@ import { openUses } from "./uses.mjs";
 const MAX_STEPS = 200;
 const MAX_GIVERS = 8; // more places than this that give a component its function are not listed one by one
 const ENOUGH = 60; // and looking for them stops here
-const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[jt]sx?$/;
+const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec|stories)\.[cm]?[jt]sx?$/;
 const PAGE = /^(?:.*?\/)??(?:src\/)?app\/((?:.*\/)?)(page|layout)\.[jt]sx?$/;
 const ROUTE = /(^|\/)app\/(.*\/)?route\.[jt]sx?$/;
 const NOT_IN_ADDRESS = /^(\(.*\)$|@)/; // folders such as (chat) and @modal
@@ -976,6 +976,12 @@ export function openTrace(ts, sys, code, facts) {
       choices.condition = brief(n.condition);
       return next(choices.take ? n.whenFalse : n.whenTrue);
     }
+    if (ts.isBinaryExpression(n)) {
+      // What is called is the last part of `canEdit && save`, and either part of `onSave ?? save`.
+      const isAnd = n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+      const isOr = [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(n.operatorToken.kind);
+      return (isOr && next(n.left)) || (isAnd || isOr ? next(n.right) : null);
+    }
     if (ts.isIdentifier(n)) return declared(symbolOf(n), next, depth);
     if (ts.isPropertyAccessExpression(n)) {
       const owner = next(n.expression);
@@ -1011,21 +1017,38 @@ export function openTrace(ts, sys, code, facts) {
     }
     const later = loadedLater(n);
     if (later) return declared(later, next, depth);
-    const before = action; // Calling an action gives its answer, not the action.
+    const before = [action, sure]; // Calling an action gives its answer, not the action.
+    sure = true;
     const fn = next(n.expression);
-    action = before;
+    const isMade = !sure; // by an outside helper, as in `const useStore = create((set) => ({ ... }))`
+    [action, sure] = [before[0], before[1] && sure];
+    const [first] = n.arguments;
     if (fn && !fn.passed && ts.isFunctionLike(fn) && fn.body && isOurs(fn.getSourceFile().fileName)) {
+      if (isMade && isSelector(first)) {
+        captured.set(first.parameters[0], returned(fn));
+        return next(first.body);
+      }
       fn.parameters.forEach((parameter, i) => n.arguments[i] && captured.set(parameter, n.arguments[i]));
       return next(returned(fn));
     }
     // An outside helper given a function, such as debounce(save) or handleSubmit(save), most likely hands back that function.
-    const first = n.arguments[0];
-    const given = first && (ts.isFunctionLike(first) ? first : ts.isIdentifier(first) && next(first));
+    if (isSelector(first)) return null;
+    const isNamed = first && (ts.isIdentifier(first) || ts.isCallExpression(first));
+    const given = first && (ts.isFunctionLike(first) ? first : isNamed && next(first));
     if (given && !given.passed && ts.isFunctionLike(given)) {
       sure = false;
       return given;
     }
     return n;
+  }
+
+  // `(state) => state.save` picks something out of what it is given.
+  function isSelector(n) {
+    if (!n || !ts.isArrowFunction(n) || n.parameters.length !== 1 || !ts.isPropertyAccessExpression(n.body))
+      return false;
+    let root = n.body;
+    while (ts.isPropertyAccessExpression(root)) root = root.expression;
+    return ts.isIdentifier(root) && root.text === n.parameters[0].name.getText();
   }
 
   function declared(symbol, next, depth) {

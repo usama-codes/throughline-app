@@ -17,7 +17,11 @@ export function openUses(ts, code, { target, ourFiles }) {
         const name = ts.isJsxOpeningLikeElement(n) ? tagOf(n) : ts.isCallExpression(n) && calleeOf(n);
         const symbol = name && checker.getSymbolAtLocation(name);
         if (symbol) {
-          if (!functions.has(symbol)) functions.set(symbol, target(name).fn);
+          if (!functions.has(symbol)) {
+            // What an outside helper made of a function is still shown as that component, but may be called otherwise.
+            const { fn, sure } = target(name);
+            functions.set(symbol, sure || ts.isJsxOpeningLikeElement(n) ? fn : null);
+          }
           const fn = functions.get(symbol);
           if (fn) found.set(fn, [...(found.get(fn) || []), { at: n, given: givenAt(n, fn) }]);
         }
