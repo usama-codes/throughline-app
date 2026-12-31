@@ -91,6 +91,12 @@ export function openEngine(ts, files, libs, packages = {}) {
         projects.map((project) => project.ripple.fields()),
         (x) => [x.read.file, x.read.line],
       ),
+    // The same for the forms of React Hook Form.
+    hookFields: () =>
+      unique(
+        projects.map((project) => project.ripple.hookFields()),
+        (x) => [x.read.file, x.read.line],
+      ),
     // Every `mutate()` of SWR, with each route it asks again.
     reloads: () =>
       unique(

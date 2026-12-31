@@ -11,6 +11,7 @@
 // Going into a function remembers the call, so its result comes back to that call and not to every other one.
 
 import { openForms } from "./forms.mjs";
+import { openHookForm } from "./hook-form.mjs";
 import { openLookup } from "./lookup.mjs";
 import { full, short } from "./paths.mjs";
 
@@ -33,6 +34,9 @@ const HANDS_BACK =
   /^(useCallback|memo|forwardRef|cache|useEffectEvent|useDeferredValue|freeze|structuredClone|stringify|parse|resolve|json|from|query|internalQuery|mutation|internalMutation|action|internalAction)$/;
 const RUNS_ONLY = /^(useEffect|useLayoutEffect|forEach|setTimeout|setInterval|describe|it|test)$/;
 const HAS_DEPENDENCIES = /^(useEffect|useLayoutEffect|useMemo|useCallback|useImperativeHandle)$/;
+// What `z.object({ title })` and the calls after it do with the rules in them: nothing to the fields' names.
+const KEEPS_RULES =
+  /^(object|strictObject|looseObject|extend|safeExtend|merge|strict|passthrough|partial|deepPartial|required|refine|superRefine|check|optional|nullable|nullish|default|describe|brand|readonly|pick|omit)$/;
 const READS_LIST = /^(query|find|findMany)$/;
 const READS_ONE = /^(get|findUnique(OrThrow)?|findFirst(OrThrow)?|findOne|findById|findOneAnd\w+|findByIdAnd\w+)$/;
 
@@ -50,10 +54,11 @@ export function openRipple(ts, code, facts, known) {
   let asked, effects, followed, queue, complete; // "file:line" -> effect, and what the current question has followed
 
   const forms = openForms(ts, code, { ...known, componentOf }, facts.links);
+  const hookForms = openHookForm(ts, code, known, componentOf);
   let sentInside = null; // call -> the requests that other calls send through it
   let onRead = null; // when only the places that read a field are wanted: what to do with one
 
-  return { ripple, fields };
+  return { ripple, fields, hookFields };
 
   function ripple(file, line) {
     asked = { file, line };
@@ -99,7 +104,7 @@ export function openRipple(ts, code, facts, known) {
     if (n.name && ts.isIdentifier(n.name) && isDeclaration(n) && !ts.isObjectLiteralExpression(n.parent))
       return named([n.name]);
     const names = ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n) ? [n.name] : [];
-    return { names, node: n, starts: changedBy(n).filter((start) => !start.isNothing) };
+    return { names, node: n, starts: [...changedBy(n), ...namedIn(n)].filter((start) => !start.isNothing) };
   }
 
   function outermost() {
@@ -206,7 +211,7 @@ export function openRipple(ts, code, facts, known) {
   function follow(next, { because, distance, confidence }) {
     const path = next.path.slice(0, MAX_PATH);
     const calls = next.calls || [];
-    const node = next.name || next.member || next.call;
+    const node = next.name || next.member || next.call || next.shown;
     const place = node ? node.getSourceFile().fileName + ":" + node.getStart() + ":" + node.end : next.table;
     const start = `${place} ${calls.map((c) => c.id ?? c.call.pos).join()} `;
     // Once all of something is known to change, its parts say nothing new.
@@ -223,6 +228,7 @@ export function openRipple(ts, code, facts, known) {
       return tableReads(item.table).forEach((read) =>
         read.pathsOf(path).forEach((inner) => reach(read.call, read.call, inner, item)),
       );
+    if (item.shown) return void recordAt(item.shown, item, item.why);
     if (item.call) return reach(item.call, item.call, path, item, item.why);
     const name = item.name || item.member;
     if (item.member) {
@@ -518,6 +524,7 @@ export function openRipple(ts, code, facts, known) {
         if (result.stored) return done(result.text, result.stored);
         if (result.follow?.length && !result.path) return moved("is gone through", result.follow);
         if (!result.path) return nothing;
+        if (result.isLoud) isInside = false;
         if (result.follow?.length) {
           const after = climb(call, result.path, calls);
           const isBoth = !after.isNothing;
@@ -690,7 +697,7 @@ export function openRipple(ts, code, facts, known) {
       if (ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent))
         return done(`is part of the type ${label(parent.name)}`, [{ name: parent.name, path: [] }]);
       if (ts.isTypeNode(parent) && !ts.isExpressionWithTypeArguments(parent)) {
-        if (path.length) return nothing;
+        if (path.length && !(ts.isTypeQueryNode(parent) && isRules(n))) return nothing;
         const holder = ts.findAncestor(parent, (a) => ts.isInterfaceDeclaration(a) || ts.isTypeAliasDeclaration(a));
         if (holder) return done(`is part of the type ${label(holder.name)}`, [{ name: holder.name, path: [] }]);
         return done("is used as a type");
@@ -765,6 +772,12 @@ export function openRipple(ts, code, facts, known) {
         : {};
     }
     if (isField(path[0]) && /^(get|getAll|has)$/.test(name)) return onField(call, name, path, calls);
+    if (path.length && isRules(call.expression.expression)) {
+      // A rule for one field: what is checked with it, and what comes out, are that field.
+      if (KEEPS_RULES.test(name)) return { path };
+      if (/^parse(Async)?$/.test(name)) return { path, isLoud: true };
+      if (/^safeParse(Async)?$/.test(name)) return onSafeParse(call, path);
+    }
     const items = name === "then" ? path : take(path, "[]");
     const follow = [];
     const [given] = call.arguments;
@@ -1053,6 +1066,8 @@ export function openRipple(ts, code, facts, known) {
       const into = holders(owner, field).map((next) => ({ ...next, since: call }));
       return { text: `is put in ${owner.getText().split("\n")[0]}`, follow: into };
     }
+    const filled = onHookForm(call, i, path, calls);
+    if (filled) return filled;
     const loading = onLoading(call, i, path) || onQueries(call, i, path) || onBuilding(call, i, path);
     if (loading) return loading;
 
@@ -1094,24 +1109,23 @@ export function openRipple(ts, code, facts, known) {
     // From the server to a form and back takes someone pressing save, so that is as far as this goes.
     if (requested.length && isArrived) return { text: "is sent with this request" };
 
-    // Zod: `schema.safeParse(value)` gives { data }, or why the value is not allowed.
+    // Zod.
     if (/^safeParse(Async)?$/.test(name) && i === 0 && path.length) {
-      const value = ["data", ...path];
-      const holder = ts.findAncestor(call.parent, (n) => !isWrapper(n));
-      if (!ts.isVariableDeclaration(holder)) return { path: value };
-      const names = [value, ["success"], ["error"]].flatMap((p) => bind(holder.name, p));
-      return { text: "is checked", follow: names };
+      const { stored: follow, ...checked } = onSafeParse(call, path);
+      return follow ? { ...checked, follow } : checked;
     }
+    if (path.length && i === 0 && KEEPS_RULES.test(name) && isRules(call)) return { path };
     if (known.actionHook(call)) return onActionHook(call, i, path);
     // `client.action(async () => ...)` of next-safe-action gives { data } with what the function gives.
     if (isSafeClient(call)) return { path: path[0] === "()" ? ["()", "data", ...path.slice(1)] : path };
 
     // Given to one of our own functions.
     const fns = calledFunctions(call, calls);
+    const states = givenStates(call.expression, calls);
     const request = fns.find((f) => f.action && known.isInBrowser(call))?.action;
     const sending = request && `is sent to ${request.shown || "a function"} on the server`;
     if (request && isArrived) return { text: sending };
-    if (fns.length) {
+    if (fns.length || states.length) {
       const into = fns.flatMap(({ fn, sure, action, captured, skips = 0 }) => {
         const isSafe = action && known.isSafeAction(action);
         const at = i + skips;
@@ -1125,6 +1139,10 @@ export function openRipple(ts, code, facts, known) {
         const value = parameter.dotDotDotToken ? ["[]", ...path] : isSafe ? ["parsedInput", ...path] : path;
         return bind(parameter.name, value).map((next) => ({ ...next, calls: inside, unsure: !sure }));
       });
+      const value = ts.isFunctionLike(argument) ? take(path, "()") : path;
+      if (value)
+        for (const state of states)
+          into.push({ name: state, path: value, calls: [], unsure: states.length + fns.length > 1 });
       if (path.length && !into.length && !requested.length) return { isNothing: true };
       return { text: sending || `is passed to ${name || "a function"}`, follow: [...into, ...requested] };
     }
@@ -1373,6 +1391,107 @@ export function openRipple(ts, code, facts, known) {
     return !onRead && forms.isFormData(call.expression.expression) ? unsure : {};
   }
 
+  // ---- React Hook Form ----
+
+  // The code that gets the fields named in *n*, such as `{...register("title")}`.
+  function namedIn(n) {
+    if (!hookForms.isUsed) return [];
+    return hookForms.namedIn(n).flatMap(({ form, name }) => (name ? takenFrom(form, name) : []));
+  }
+
+  // Each place that gets the *path* part of a form.
+  function takenFrom(form, path) {
+    return hookForms.readers(form, path).flatMap((reader) => {
+      if (reader.isSubmit) return submitted(reader);
+      if (!reader.callback) return [{ call: reader.at, path: reader.path, calls: [] }];
+      const [values] = reader.callback.parameters;
+      return values ? bind(values.name, reader.path).map((next) => ({ ...next, calls: [] })) : [];
+    });
+  }
+
+  // `data` in the function given to `handleSubmit(save)`.
+  function submitted({ at, path }) {
+    const [value] = at.arguments;
+    let found = value ? known.targets(value).filter((t) => t.fn) : [];
+    if (!found.length && value)
+      found = known
+        .giversOf(value)
+        .map(({ target }) => target)
+        .filter((t) => t.fn);
+    return found.flatMap(({ fn, captured, skips = 0 }, i) => {
+      const parameter = fn.parameters[skips];
+      if (!parameter) return [];
+      const calls = enter([], at, fn, { captured, isShifted: true, isForm: true, id: `${at.pos}#${i}` });
+      return bind(parameter.name, path).map((next) => ({ ...next, calls }));
+    });
+  }
+
+  // What is put in a form is shown by its inputs, and goes to everything that gets the field. What came from the server
+  // stops at the screen: going back takes someone pressing save.
+  function putIn(form, path) {
+    const inputs = hookForms.shownBy(form, path).map(({ at, name }) => ({
+      shown: at,
+      path: [],
+      calls: [],
+      why: `${name.filter((step) => !isItem(step)).join(".")} is shown in this field`,
+    }));
+    const taken = hookForms.readers(form, path).some((reader) => reader.isSubmit && isArrived);
+    return [...inputs, ...takenFrom(form, path).filter((next) => !taken || !next.calls.at(-1)?.isForm)];
+  }
+
+  // `useForm({ defaultValues })`, `setValue("title", value)`, `reset(values)`, or null for any other call.
+  function onHookForm(call, i, path, calls) {
+    if (!hookForms.isUsed) return null;
+    const name = calledText(call);
+    if (/Resolver$/.test(name)) return i === 0 ? { path } : { isNothing: true };
+    const puts = hookForms.putsOf(call).filter(({ way }) => isOnWay(way, calls));
+    if (!puts.length) return null;
+    if (hookForms.isUseForm(call)) {
+      const [option, ...rest] = path;
+      const isRule = option === "resolver" || option === "schema";
+      if (isRule && !rest.length) return { text: "decides what the form accepts" };
+      if (!isRule && !/^(defaultValues|values)$/.test(option)) return { text: "decides how the form works" };
+      const [{ form }] = puts;
+      if (!isRule) return { text: "is what the form starts with", follow: putIn(form, rest) };
+      return { text: "decides what the form accepts", follow: takenFrom(form, rest), isCarried: true };
+    }
+    if (i !== (puts[0].at || 0)) return { isNothing: true };
+    return { text: "is put in the form", follow: puts.flatMap((put) => putIn(put.form, [...put.name, ...path])) };
+  }
+
+  // Whether the places that *way* goes through are the ones that were followed to get here.
+  function isOnWay(way, calls) {
+    return way.every(({ fn, at }) => calls.every((c) => c.fn !== fn || c.call === at));
+  }
+
+  // Every field of these forms, with each line that gets it.
+  function hookFields() {
+    if (!hookForms.isUsed) return [];
+    const rows = new Map();
+    const add = (site, name, at) => {
+      const read = siteOf(at);
+      if (TEST_FILE.test(read.file) || (read.file === site.file && read.line === site.line)) return;
+      rows.set(JSON.stringify([site, read]), { site, name, read });
+    };
+    [asked, effects, followed, queue, complete] = [{}, new Map(), new Set(), [], true];
+    for (const { form, name, at } of hookForms.fields()) {
+      const site = siteOf(at);
+      if (!name || TEST_FILE.test(site.file)) continue;
+      for (const next of takenFrom(form, name)) {
+        if (next.call) {
+          // `errors.rows[i].price` is not about another part of a row.
+          if (!climb(next.call, next.path, next.calls).isNothing) add(site, name.join("."), next.call);
+        } else if (!next.path.length) add(site, name.join("."), next.name);
+        else
+          for (const used of references(next.name)) {
+            if (used.parent.name === used && isDeclaration(used.parent)) continue;
+            if (!climb(used, next.path, next.calls).isNothing) add(site, name.join("."), used);
+          }
+      }
+    }
+    return [...rows.values()];
+  }
+
   // The parameter that *n* names, or null.
   function parameterOf(n) {
     const d = ts.isIdentifier(n) && symbolOf(n)?.valueDeclaration;
@@ -1486,6 +1605,8 @@ export function openRipple(ts, code, facts, known) {
     if (name === "value" && swr.isConfig(tag)) return onConfig(path, done);
     // From the server to a form and back takes someone pressing save, so that is as far as this goes.
     const sent = path.length || isArrived ? [] : forms.sentWith(attribute).flatMap(readersOf);
+    for (const put of hookForms.isUsed && !path.length ? hookForms.putsOf(attribute) : [])
+      sent.push(...putIn(put.form, put.name));
     if (/^[a-z]/.test(tag.getText()))
       return done(
         path[0] === "!" ? "runs from here" : sent.length ? "is sent with this form" : "is used on screen",
@@ -1761,6 +1882,49 @@ export function openRipple(ts, code, facts, known) {
     return isState && pattern.elements[1] === element && ts.isBindingElement(value) && ts.isIdentifier(value.name)
       ? value.name
       : null;
+  }
+
+  // The same `items` where *callee* is a prop or parameter that another component gave its `setItems` for.
+  function givenStates(callee, calls, seen = []) {
+    const n = ts.skipOuterExpressions(callee);
+    const isProp = ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression);
+    const d = (isProp || ts.isIdentifier(n)) && symbolOf(isProp ? n.expression : n)?.valueDeclaration;
+    const parameter = d && (ts.isBindingElement(d) && ts.isParameter(d.parent.parent) ? d.parent.parent : d);
+    if (!parameter || !ts.isParameter(parameter) || seen.includes(parameter.parent)) return [];
+    const fn = parameter.parent;
+    const prop = isProp ? label(n.name) : d === parameter ? null : label(d.propertyName || d.name);
+    const via = calls.find((c) => c.fn === fn);
+    const found = new Set();
+    for (const at of via ? [via.call] : known.usesOf(fn).map((use) => use.at)) {
+      const given = ts.isJsxOpeningLikeElement(at)
+        ? prop && at.attributes.properties.find((p) => ts.isJsxAttribute(p) && label(p.name) === prop)?.initializer
+        : !prop && at.arguments?.[fn.parameters.indexOf(parameter)];
+      const value = given && ts.isJsxExpression(given) ? given.expression : given;
+      if (!value) continue;
+      const state = reactState(value);
+      for (const one of state ? [state] : givenStates(value, calls, [...seen, fn])) found.add(one);
+    }
+    return [...found];
+  }
+
+  // Whether *n* is a schema made with Zod: `z.object({ ... })`, or a name for one.
+  function isRules(n, depth = 0) {
+    while (ts.isCallExpression(n) || ts.isPropertyAccessExpression(n)) n = n.expression;
+    if (!ts.isIdentifier(n) || depth > 5) return false;
+    const line = checker
+      .getSymbolAtLocation(n)
+      ?.declarations?.map((d) => ts.findAncestor(d, ts.isImportDeclaration))[0];
+    if (line && /^zod\b/.test(line.moduleSpecifier.text)) return true;
+    const made = symbolOf(n)?.valueDeclaration;
+    return Boolean(made && ts.isVariableDeclaration(made) && made.initializer && isRules(made.initializer, depth + 1));
+  }
+
+  // `schema.safeParse(value)` gives { data }, or why the value is not allowed.
+  function onSafeParse(call, path) {
+    const value = ["data", ...path];
+    const holder = ts.findAncestor(call.parent, (n) => !isWrapper(n));
+    if (!ts.isVariableDeclaration(holder)) return { path: value };
+    return { text: "is checked", stored: [value, ["success"], ["error"]].flatMap((p) => bind(holder.name, p)) };
   }
 
   // ---- Stored data ----
