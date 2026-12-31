@@ -1,0 +1,12 @@
+# Written by hand before form fields were followed, from the source.
+# Each row: the line that writes a field's name (`name="title"`, or the `id="title"` a component uses as the name, or
+# `form.append("title", ...)`), then each line that reads that field from the form: the one with the name in it, or
+# `Object.fromEntries(form)`, which reads them all.
+src/app/(auth)/login/login.tsx:44 src/lib/auth/actions.ts:33
+src/app/(auth)/login/login.tsx:53 src/lib/auth/actions.ts:33
+src/app/(auth)/signup/signup.tsx:45 src/lib/auth/actions.ts:72
+src/app/(auth)/signup/signup.tsx:53 src/lib/auth/actions.ts:72
+src/app/(auth)/verify-email/verify-code.tsx:39 src/lib/auth/actions.ts:153
+src/app/(auth)/reset-password/send-reset-email.tsx:40 src/lib/auth/actions.ts:190
+src/app/(auth)/reset-password/[token]/reset-password.tsx:25 src/lib/auth/actions.ts:218
+src/app/(auth)/reset-password/[token]/reset-password.tsx:29 src/lib/auth/actions.ts:218

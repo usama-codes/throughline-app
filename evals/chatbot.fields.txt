@@ -1,0 +1,13 @@
+# Written by hand before form fields were followed, from the source.
+# Each row: the line that writes a field's name (`name="title"`, or the `id="title"` a component uses as the name, or
+# `form.append("title", ...)`), then each line that reads that field from the form: the one with the name in it, or
+# `Object.fromEntries(form)`, which reads them all.
+components/chat/auth-form.tsx:29 app/(auth)/login/page.tsx:42
+components/chat/auth-form.tsx:29 app/(auth)/register/page.tsx:44
+components/chat/auth-form.tsx:29 app/(auth)/actions.ts:24
+components/chat/auth-form.tsx:29 app/(auth)/actions.ts:60
+components/chat/auth-form.tsx:43 app/(auth)/actions.ts:25
+components/chat/auth-form.tsx:43 app/(auth)/actions.ts:61
+components/chat/multimodal-input.tsx:272 app/(chat)/api/files/upload/route.ts:31
+components/chat/multimodal-input.tsx:272 app/(chat)/api/files/upload/route.ts:47
+components/ai-elements/prompt-input.tsx:937 components/ai-elements/prompt-input.tsx:731

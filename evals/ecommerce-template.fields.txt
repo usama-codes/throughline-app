@@ -1,0 +1,28 @@
+# Written by hand before form fields were followed, from the source.
+# Each row: the line that writes a field's name (`name="title"`, or the `id="title"` a component uses as the name, or
+# `form.append("title", ...)`), then each line that reads that field from the form: the one with the name in it, or
+# `Object.fromEntries(form)`, which reads them all.
+# `field(form, "email")` and `text("email")` are the repo's own helpers: the line with the name in it is the one listed.
+# Not listed: names worked out while it runs, `form.append(key, value)` and `variant_${index}_image_${imageIndex}`.
+src/app/(auth)/register/page.tsx:77 src/app/(auth)/actions.ts:33
+src/app/(auth)/register/page.tsx:100 src/app/(auth)/actions.ts:27
+src/app/(auth)/register/page.tsx:122 src/app/(auth)/actions.ts:28
+src/app/(auth)/register/page.tsx:141 src/app/(auth)/actions.ts:32
+src/components/auth/ForgotPasswordForm.tsx:75 src/app/(auth)/actions.ts:49
+src/components/auth/ResetPasswordForm.tsx:86 src/app/(auth)/actions.ts:67
+src/components/auth/ResetPasswordForm.tsx:105 src/app/(auth)/actions.ts:71
+src/app/(auth)/login/page.tsx:79 src/app/api/auth/email-form/route.ts:23
+src/app/(auth)/login/page.tsx:100 src/app/api/auth/email-form/route.ts:26
+src/app/(auth)/login/page.tsx:118 src/app/api/auth/email-form/route.ts:27
+src/components/talvy/McpAccessForm.tsx:51 src/app/mcp-access/page.tsx:26
+src/components/talvy/McpAccessForm.tsx:57 src/app/mcp-access/page.tsx:26
+src/components/admin/product-form-data.ts:28 src/lib/catalog-sync/admin-mutations.ts:296
+src/components/admin/product-form-data.ts:29 src/lib/catalog-sync/admin-mutations.ts:301
+src/components/admin/product-form-data.ts:30 src/lib/catalog-sync/admin-mutations.ts:85
+src/components/admin/product-form-data.ts:35 src/lib/catalog-sync/admin-mutations.ts:86
+src/components/admin/product-form-data.ts:35 src/lib/catalog-sync/admin-mutations.ts:309
+src/components/admin/product-form-data.ts:37 src/lib/catalog-sync/admin-mutations.ts:349
+src/components/admin/product-form-data.ts:37 src/lib/catalog-sync/admin-mutations.ts:350
+src/components/admin/product-form-data.ts:37 src/lib/catalog-sync/admin-mutations.ts:351
+src/components/admin/product-form-data.ts:44 src/lib/catalog-sync/admin-mutations.ts:91
+src/components/admin/product-form-data.ts:44 src/lib/catalog-sync/admin-mutations.ts:308

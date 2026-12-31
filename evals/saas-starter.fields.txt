@@ -1,0 +1,23 @@
+# Written by hand before form fields were followed, from the source.
+# Each row: the line that writes a field's name (`name="title"`, or the `id="title"` a component uses as the name, or
+# `form.append("title", ...)`), then each line that reads that field from the form: the one with the name in it, or
+# `Object.fromEntries(form)`, which reads them all.
+app/(login)/login.tsx:38 lib/auth/middleware.ts:22
+app/(login)/login.tsx:38 app/(login)/actions.ts:94
+app/(login)/login.tsx:38 app/(login)/actions.ts:215
+app/(login)/login.tsx:39 lib/auth/middleware.ts:22
+app/(login)/login.tsx:39 app/(login)/actions.ts:96
+app/(login)/login.tsx:39 app/(login)/actions.ts:217
+app/(login)/login.tsx:40 lib/auth/middleware.ts:22
+app/(login)/login.tsx:51 lib/auth/middleware.ts:22
+app/(login)/login.tsx:73 lib/auth/middleware.ts:22
+app/(dashboard)/pricing/page.tsx:89 lib/payments/actions.ts:8
+app/(dashboard)/dashboard/page.tsx:158 lib/auth/middleware.ts:47
+app/(dashboard)/dashboard/page.tsx:211 lib/auth/middleware.ts:47
+app/(dashboard)/dashboard/page.tsx:222 lib/auth/middleware.ts:47
+app/(dashboard)/dashboard/general/page.tsx:41 lib/auth/middleware.ts:47
+app/(dashboard)/dashboard/general/page.tsx:53 lib/auth/middleware.ts:47
+app/(dashboard)/dashboard/security/page.tsx:53 lib/auth/middleware.ts:47
+app/(dashboard)/dashboard/security/page.tsx:68 lib/auth/middleware.ts:47
+app/(dashboard)/dashboard/security/page.tsx:83 lib/auth/middleware.ts:47
+app/(dashboard)/dashboard/security/page.tsx:133 lib/auth/middleware.ts:47

@@ -1,0 +1,20 @@
+# Written by hand before form fields were followed, from the source.
+# Each row: the line that writes a field's name (`name="title"`, or the `id="title"` a component uses as the name, or
+# `form.append("title", ...)`), then each line that reads that field from the form: the one with the name in it, or
+# `Object.fromEntries(form)`, which reads them all.
+app/(platform)/(dashboard)/board/[boardId]/_components/board-title-form.tsx:66 app/(platform)/(dashboard)/board/[boardId]/_components/board-title-form.tsx:49
+app/(platform)/(dashboard)/board/[boardId]/_components/card-form.tsx:78 app/(platform)/(dashboard)/board/[boardId]/_components/card-form.tsx:63
+app/(platform)/(dashboard)/board/[boardId]/_components/card-form.tsx:87 app/(platform)/(dashboard)/board/[boardId]/_components/card-form.tsx:64
+app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:90 app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:60
+app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:91 app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:61
+app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:103 app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:53
+app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:104 app/(platform)/(dashboard)/board/[boardId]/_components/list-options.tsx:54
+app/(platform)/(dashboard)/board/[boardId]/_components/list-header.tsx:88 app/(platform)/(dashboard)/board/[boardId]/_components/list-header.tsx:54
+app/(platform)/(dashboard)/board/[boardId]/_components/list-header.tsx:89 app/(platform)/(dashboard)/board/[boardId]/_components/list-header.tsx:55
+app/(platform)/(dashboard)/board/[boardId]/_components/list-header.tsx:93 app/(platform)/(dashboard)/board/[boardId]/_components/list-header.tsx:53
+app/(platform)/(dashboard)/board/[boardId]/_components/list-form.tsx:78 app/(platform)/(dashboard)/board/[boardId]/_components/list-form.tsx:58
+app/(platform)/(dashboard)/board/[boardId]/_components/list-form.tsx:85 app/(platform)/(dashboard)/board/[boardId]/_components/list-form.tsx:59
+components/form/form-popover.tsx:84 components/form/form-popover.tsx:54
+components/form/form-popover.tsx:88 components/form/form-popover.tsx:53
+components/modals/card-modal/header.tsx:74 components/modals/card-modal/header.tsx:52
+components/modals/card-modal/description.tsx:94 components/modals/card-modal/description.tsx:70
